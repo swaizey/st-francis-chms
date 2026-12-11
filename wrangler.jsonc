@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "st-francis-parish-api",
+  "account_id": "e4f6ee0ce65f6593f1eed7958dc7a99d",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-11",
   "workers_dev": true,
