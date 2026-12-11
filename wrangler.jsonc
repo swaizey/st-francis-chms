@@ -27,7 +27,7 @@
     {
       "binding": "PARISH_DB",
       "database_name": "st-francis",
-      "database_id": "e88fda4e-048d-4886-9747-188afbc39606",
+          "database_id": "0e0bad4b-da91-4753-beca-b2929877c0ac",
       "migrations_dir": "migrations"
     }
   ],
