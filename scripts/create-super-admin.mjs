@@ -1,0 +1,128 @@
+import { pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createInterface } from "node:readline/promises";
+import { stdin, stdout } from "node:process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const iterations = 310_000;
+
+function sqlLiteral(value) {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+async function ask(question) {
+  const prompt = createInterface({ input: stdin, output: stdout });
+  try {
+    return (await prompt.question(question)).trim();
+  } finally {
+    prompt.close();
+  }
+}
+
+async function askHidden(question) {
+  if (!stdin.isTTY || typeof stdin.setRawMode !== "function") {
+    throw new Error("Run this command in an interactive terminal so the password can be entered privately.");
+  }
+
+  stdout.write(question);
+  stdin.setRawMode(true);
+  stdin.resume();
+  let value = "";
+
+  return new Promise((resolve, reject) => {
+    const finish = (error) => {
+      stdin.removeListener("data", onData);
+      stdin.setRawMode(false);
+      stdout.write("\n");
+      if (error) reject(error);
+      else resolve(value);
+    };
+
+    const onData = (chunk) => {
+      for (const character of chunk.toString()) {
+        if (character === "\u0003") {
+          finish(new Error("Cancelled."));
+          return;
+        }
+        if (character === "\r" || character === "\n") {
+          finish();
+          return;
+        }
+        if (character === "\u0008" || character === "\u007f") {
+          if (value.length > 0) {
+            value = value.slice(0, -1);
+            stdout.write("\b \b");
+          }
+          continue;
+        }
+        if (character >= " ") {
+          value += character;
+          stdout.write("*");
+        }
+      }
+    };
+
+    stdin.on("data", onData);
+  });
+}
+
+async function main() {
+  const remote = process.argv.includes("--remote");
+  const name = await ask("Super admin full name: ");
+  const email = (await ask("Super admin email: ")).toLowerCase();
+  const phone = (await ask("Super admin phone: ")).replace(/[^\d+]/g, "");
+
+  if (!name || name.length > 120) throw new Error("Enter a full name of 1–120 characters.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    throw new Error("Enter a valid email address.");
+  }
+  if (!/^\+?\d{7,15}$/.test(phone)) throw new Error("Enter a valid phone number.");
+
+  const password = await askHidden("Initial password (minimum 8 characters): ");
+  const confirmation = await askHidden("Confirm initial password: ");
+  if (password.length < 8 || password.length > 256) {
+    throw new Error("Password must be between 8 and 256 characters.");
+  }
+  if (password !== confirmation) throw new Error("The passwords do not match.");
+
+  const salt = randomBytes(16);
+  const passwordHash = pbkdf2Sync(password, salt, iterations, 32, "sha256");
+  const id = randomUUID();
+  const sql = [
+    "INSERT INTO auth_users (id, full_name, phone, email, password_hash, password_salt, role, must_change_password)",
+    `VALUES (${sqlLiteral(id)}, ${sqlLiteral(name)}, ${sqlLiteral(phone)}, ${sqlLiteral(email)}, ${sqlLiteral(passwordHash.toString("base64"))}, ${sqlLiteral(salt.toString("base64"))}, 'super_admin', 1);`,
+  ].join(" ");
+  const sqlFile = join(tmpdir(), `st-francis-super-admin-${randomUUID()}.sql`);
+  writeFileSync(sqlFile, sql, { encoding: "utf8", flag: "wx" });
+
+  try {
+    const serverDirectory = fileURLToPath(new URL("..", import.meta.url));
+    const wranglerCli = join(serverDirectory, "node_modules", "wrangler", "bin", "wrangler.js");
+    const args = [
+      "d1",
+      "execute",
+      "PARISH_DB",
+      remote ? "--remote" : "--local",
+      "--file",
+      sqlFile,
+    ];
+    const result = spawnSync(process.execPath, [wranglerCli, ...args], {
+      cwd: serverDirectory,
+      stdio: "inherit",
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error("Wrangler could not create the super admin.");
+  } finally {
+    rmSync(sqlFile, { force: true });
+  }
+
+  stdout.write(`Super admin account created for ${email}. Change the initial password at first sign-in.\n`);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : "Super admin creation failed.");
+  process.exitCode = 1;
+});
