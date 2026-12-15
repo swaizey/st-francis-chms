@@ -118,45 +118,30 @@ also require `roleInFamily` and at least one `familyMembers` entry, each with
 
 The Worker is deployed at
 `https://st-francis-chms.st-francis.workers.dev`. It uses the
-`st-francis` D1 database and `st-francis` R2 bucket. Before deploying this
-revision, apply the pending D1 migrations to the intended target. `AUTH_SECRET`
-is stored as a Worker secret; `ALLOWED_ORIGINS` is set in `wrangler.jsonc`.
+`st-francis` D1 database and `st-francis` R2 bucket. `AUTH_SECRET` is stored
+as a Worker secret; `ALLOWED_ORIGINS` is set in `wrangler.jsonc`.
 
-The client files in `client/public/` and `client/src/assets/` have also been
-copied into the private R2 bucket under `client-assets/`, preserving their
-relative paths. This copy is not a public asset host; the frontend still needs
-to be built and deployed separately, and does not currently load these files
-from R2.
+The client and Worker are maintained in separate GitHub repositories.
+Pushing to `main` in the client repository triggers
+`.github/workflows/deploy.yml`, which builds the Vite app and deploys `dist/`
+to the existing `st-francis` Worker. The client Wrangler configuration
+preserves SPA routing for client-side routes. The configured frontend origin
+is `https://st-francis.st-francis.workers.dev`.
 
-To build and redeploy the Vite client, set `VITE_API_BASE_URL` to the Worker
-URL. The configured frontend origin is
-`https://st-francis.st-francis.workers.dev`. Never put `AUTH_SECRET` in
-frontend environment variables or source code.
-
-Build and deploy the frontend Worker from the repository root:
-
-```powershell
-Set-Location client
-npm run build
-Set-Location ..\server
-npx wrangler deploy --config ..\client\wrangler.jsonc
-```
-
-The client Wrangler configuration deploys `client/dist` to the existing
-`st-francis` Worker and preserves SPA routing for client-side routes.
-
-The GitHub Actions workflow at `.github/workflows/deploy-frontend.yml` deploys
-on changes to the frontend on the repository's default branch, and can also be
-started manually. Configure these repository **Actions variables**:
+Configure this client repository **Actions variable** (the workflow falls
+back to this URL if the variable is unset):
 
 | Name | Value |
 | --- | --- |
 | `VITE_API_BASE_URL` | `https://st-francis-chms.st-francis.workers.dev` |
 
-Add a repository **Actions secret** named `CLOUDFLARE_API_TOKEN`, created from
-Cloudflare's **Edit Cloudflare Workers** token template and scoped to the
-account in `client/wrangler.jsonc`. Do not put this token in a repository
-variable or commit it to source.
+Pushing Worker source or configuration changes to `main` in the server
+repository triggers `.github/workflows/deploy-worker.yml`. It typechecks,
+validates the bundle, and deploys the Worker. Add a repository **Actions
+secret** named `CLOUDFLARE_API_TOKEN` to both GitHub repositories, using a
+Cloudflare token scoped to this account with Worker edit permissions. The
+secret is repository-scoped and is not shared between repositories. Never
+store it in a repository variable or commit it to source.
 
 Create the production super-admin account from an interactive terminal after
 the remote schema is ready:
@@ -165,8 +150,9 @@ the remote schema is ready:
 npm run admin:create-super-admin -- --remote
 ```
 
-For future schema changes, review the remote D1 target before running
-`npm run db:migrate:remote`. Deploy Worker code updates with `npm run deploy`.
+The deploy workflow does not apply database migrations automatically. For
+future schema changes, review the remote D1 target before running
+`npm run db:migrate:remote`.
 
 Run `npm run typecheck` to regenerate binding types and check TypeScript, or
 `npm run deploy:dry-run` to validate the Worker bundle without deploying it.
