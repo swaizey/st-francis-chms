@@ -5,11 +5,13 @@
   "scripts": {
     "dev": "wrangler dev --local",
     "deploy": "wrangler deploy",
+    "deploy:frontend": "wrangler deploy --config ../client/wrangler.jsonc",
     "types": "wrangler types",
     "typecheck": "wrangler types && tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply PARISH_DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply PARISH_DB --remote",
     "admin:create-super-admin": "node scripts/create-super-admin.mjs",
+    "admin:create-admin": "node scripts/create-super-admin.mjs --role=admin",
     "deploy:dry-run": "wrangler deploy --dry-run"
   },
   "devDependencies": {

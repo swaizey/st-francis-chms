@@ -1,8 +1,7 @@
 # St Francis Parish API
 
-Cloudflare Worker API with D1 for dashboard records and R2 for media files.
-The authentication pages use this API. The admin content-management pages are
-not yet connected to the records and media endpoints.
+Cloudflare Worker API with D1 for parish records and R2 for media files.
+The authentication pages and admin content-management pages use this API.
 
 ## Local development
 
@@ -19,12 +18,9 @@ Replace `AUTH_SECRET` in `.dev.vars` with a random value. For example:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-For Google sign-in, set `GOOGLE_CLIENT_ID` in `wrangler.jsonc` to the OAuth
-2.0 Web client ID from Google Cloud Console. Copy `client/.env.example` to
-`client/.env` and set `VITE_GOOGLE_CLIENT_ID` to the same value. Leave
-`VITE_API_BASE_URL` empty for local development; Vite proxies `/api` to the
-local Worker. Add the local and production frontend origins to the Google
-OAuth client's authorized JavaScript origins.
+The production client calls `https://st-francis-chms.st-francis.workers.dev`.
+For local development, set `VITE_API_BASE_URL` empty in `.env.local` so Vite
+proxies `/api` to the local Worker.
 
 Initialize the local database, start the Worker, and create the initial
 super-admin account:
@@ -42,35 +38,48 @@ password; it never sends a verification email. It targets local D1 by default.
 Use `npm run admin:create-super-admin -- --remote` only when intentionally
 creating the account in a configured remote database.
 
-There can be at most two administrator accounts: one super admin and one
-ordinary admin. Only the super admin is bootstrapped from the terminal. The
-super admin can assign the ordinary admin role to one existing account in the
-Users and Parishioners section. New credential and Google registrations always
-receive the parishioner role.
+There can be at most three super-admin accounts and one ordinary admin
+account. Create super admins from the shell with
+`npm run admin:create-super-admin`; create the ordinary admin with
+`npm run admin:create-admin`. Both commands ask for full name, email, phone,
+and a password, and require a password change at first sign-in. No email or
+SMS verification code is sent.
 
 ## API
 
-Credential registration requires full name, phone, email, and password and
-creates the account immediately without email verification. Sign-in accepts an
-email address or phone number and a password. Google sign-in verifies the
-Google ID token on the Worker; a first-time Google account is created
-automatically with the name and verified email supplied by Google. Google
-accounts may add a phone number later.
+Only accounts with the `admin` or `super_admin` role can sign in. Login checks
+the account's email, phone number, and password against D1. Shell-created
+accounts must change their initial password after the first successful
+sign-in. Google sign-in and public account registration are disabled.
+
+Parishioner registration is a separate public form and does not create a
+sign-in account. A submission creates a parish family, the registrant and
+family-member rows, the selected sacraments and societies, plus a compatible
+parishioner record for the admin list. Single registrants are linked to at least
+one named parent; married registrants can add up to 30 family members. The
+form collects name, phone, address, date of birth, state/LGA, marital status,
+family role or parent names, sacraments and societies.
 
 Authentication endpoints:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/v1/auth/register` | Register with `fullName`, `phone`, `email`, and `password` |
-| `POST` | `/api/v1/auth/login` | Sign in with `identifier` (email or phone) and `password` |
-| `POST` | `/api/v1/auth/google` | Sign in or register with a Google ID `credential` |
+| `POST` | `/api/v1/auth/login` | Admin sign-in with `email`, `phone`, and `password` |
+| `GET` | `/api/v1/auth/me` | Read the authenticated account |
+| `POST` | `/api/v1/parishioners/register` | Public parishioner registration; no bearer token or login account |
 | `POST` | `/api/v1/auth/change-password` | Change a password using the current session |
-| `GET` | `/api/v1/auth/users` | List accounts for super-admin role assignment |
-| `POST` | `/api/v1/auth/admins` | Assign the single ordinary-admin role by account email |
+| `GET` | `/api/v1/auth/users` | List accounts for super admins |
+| `POST` | `/api/v1/auth/reset-password` | Super-admin reset for an ordinary admin; returns a temporary password once |
 
-Successful sign-in and registration return a 12-hour bearer token. All record
-and media endpoints below require this token and an administrator role.
-`/api/health` remains unauthenticated.
+Sign-in returns a 12-hour bearer session for the browser; no verification
+token or code is sent to the user. Account registration is restricted to the
+shell commands above. All record and media endpoints require an administrator
+session. `/api/health` remains unauthenticated.
+
+Super admins can reset ordinary-admin passwords from the Users panel. The
+generated temporary password is displayed once, invalidates the account's
+existing sessions, and requires a password change at the next sign-in. Share it
+with the account holder through a secure channel.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -89,15 +98,29 @@ Supported record resources are `parishioners`, `users`, `societies`,
 `activities`, and `announcements`. Record bodies are JSON objects. Media
 uploads accept images, common video formats, and PDF/Word documents up to 20
 MiB. Send the file as the request body with its MIME type in `Content-Type`;
-`filename` and `category` are optional query parameters.
+`filename` and `category` are optional query parameters. Uploads are stored in
+R2 and media metadata, including a relative `/api/v1/media/:id/file` URL, is
+stored in D1. File retrieval and deletion require an administrator session;
+the admin client fetches the file through the authenticated endpoint instead
+of exposing a public R2 URL. Parishioner profile images and sacrament
+certificates use the public `/api/v1/parishioners/upload` endpoint and their
+URLs are associated with the registration in D1.
+
+The public parishioner registration accepts `fullName`, `phone`, `houseAddress`,
+`stateOfOrigin`, `localGovernmentArea`, `dateOfBirth` (`YYYY-MM-DD`),
+`maritalStatus` (`Single` or `Married`), and `familyName`. Married registrations
+also require `roleInFamily` and at least one `familyMembers` entry, each with
+`name`, `gender`, and `role`. Single registrations require `motherName` or
+`fatherName`. `sacramentsReceived`, `societies`, `profileImageId`, and
+`sacramentCertificates` are optional.
 
 ## Cloudflare resources
 
 The Worker is deployed at
-`https://st-francis-parish-api.thetastebudbyjoy.workers.dev`. It uses the
-`st-francis` D1 database and `st-francis` R2 bucket. All three D1 migrations
-have been applied remotely. `AUTH_SECRET` is stored as a Worker secret;
-`GOOGLE_CLIENT_ID` and `ALLOWED_ORIGINS` are set in `wrangler.jsonc`.
+`https://st-francis-chms.st-francis.workers.dev`. It uses the
+`st-francis` D1 database and `st-francis` R2 bucket. Before deploying this
+revision, apply the pending D1 migrations to the intended target. `AUTH_SECRET`
+is stored as a Worker secret; `ALLOWED_ORIGINS` is set in `wrangler.jsonc`.
 
 The client files in `client/public/` and `client/src/assets/` have also been
 copied into the private R2 bucket under `client-assets/`, preserving their
@@ -105,12 +128,35 @@ relative paths. This copy is not a public asset host; the frontend still needs
 to be built and deployed separately, and does not currently load these files
 from R2.
 
-To connect and redeploy the Vite client, set `VITE_API_BASE_URL` to the Worker
-URL and `VITE_GOOGLE_CLIENT_ID` to the same public Google Web client ID in the
-client build environment. The configured frontend origin is
-`https://st-francis.st-francis.workers.dev`. The Google OAuth client must list
-that origin as an authorized JavaScript origin. The Google client ID is public;
-never put `AUTH_SECRET` in frontend environment variables or source code.
+To build and redeploy the Vite client, set `VITE_API_BASE_URL` to the Worker
+URL. The configured frontend origin is
+`https://st-francis.st-francis.workers.dev`. Never put `AUTH_SECRET` in
+frontend environment variables or source code.
+
+Build and deploy the frontend Worker from the repository root:
+
+```powershell
+Set-Location client
+npm run build
+Set-Location ..\server
+npx wrangler deploy --config ..\client\wrangler.jsonc
+```
+
+The client Wrangler configuration deploys `client/dist` to the existing
+`st-francis` Worker and preserves SPA routing for client-side routes.
+
+The GitHub Actions workflow at `.github/workflows/deploy-frontend.yml` deploys
+on changes to the frontend on the repository's default branch, and can also be
+started manually. Configure these repository **Actions variables**:
+
+| Name | Value |
+| --- | --- |
+| `VITE_API_BASE_URL` | `https://st-francis-chms.st-francis.workers.dev` |
+
+Add a repository **Actions secret** named `CLOUDFLARE_API_TOKEN`, created from
+Cloudflare's **Edit Cloudflare Workers** token template and scoped to the
+account in `client/wrangler.jsonc`. Do not put this token in a repository
+variable or commit it to source.
 
 Create the production super-admin account from an interactive terminal after
 the remote schema is ready:

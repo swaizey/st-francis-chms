@@ -71,9 +71,15 @@ async function askHidden(question) {
 
 async function main() {
   const remote = process.argv.includes("--remote");
-  const name = await ask("Super admin full name: ");
-  const email = (await ask("Super admin email: ")).toLowerCase();
-  const phone = (await ask("Super admin phone: ")).replace(/[^\d+]/g, "");
+  const roleArgument = process.argv.find((argument) => argument.startsWith("--role="));
+  const role = roleArgument ? roleArgument.split("=", 2)[1] : "super_admin";
+  if (role !== "admin" && role !== "super_admin") {
+    throw new Error("Account role must be admin or super_admin.");
+  }
+  const label = role === "super_admin" ? "Super admin" : "Admin";
+  const name = await ask(`${label} full name: `);
+  const email = (await ask(`${label} email: `)).toLowerCase();
+  const phone = (await ask(`${label} phone: `)).replace(/[^\d+]/g, "");
 
   if (!name || name.length > 120) throw new Error("Enter a full name of 1–120 characters.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -93,7 +99,7 @@ async function main() {
   const id = randomUUID();
   const sql = [
     "INSERT INTO auth_users (id, full_name, phone, email, password_hash, password_salt, role, must_change_password)",
-    `VALUES (${sqlLiteral(id)}, ${sqlLiteral(name)}, ${sqlLiteral(phone)}, ${sqlLiteral(email)}, ${sqlLiteral(passwordHash.toString("base64"))}, ${sqlLiteral(salt.toString("base64"))}, 'super_admin', 1);`,
+    `VALUES (${sqlLiteral(id)}, ${sqlLiteral(name)}, ${sqlLiteral(phone)}, ${sqlLiteral(email)}, ${sqlLiteral(passwordHash.toString("base64"))}, ${sqlLiteral(salt.toString("base64"))}, ${sqlLiteral(role)}, 1);`,
   ].join(" ");
   const sqlFile = join(tmpdir(), `st-francis-super-admin-${randomUUID()}.sql`);
   writeFileSync(sqlFile, sql, { encoding: "utf8", flag: "wx" });
@@ -114,12 +120,12 @@ async function main() {
       stdio: "inherit",
     });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error("Wrangler could not create the super admin.");
+    if (result.status !== 0) throw new Error(`Wrangler could not create the ${label.toLowerCase()} account.`);
   } finally {
     rmSync(sqlFile, { force: true });
   }
 
-  stdout.write(`Super admin account created for ${email}. Change the initial password at first sign-in.\n`);
+  stdout.write(`${label} account created for ${email}. Change the initial password at first sign-in.\n`);
 }
 
 main().catch((error) => {
