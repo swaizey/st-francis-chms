@@ -25,9 +25,13 @@ type MediaRow = {
   id: string;
   object_key: string;
   filename: string;
+  title: string;
+  description: string;
   content_type: string;
   size: number;
   category: string;
+  event_date: string | null;
+  url: string;
   created_at: string;
 };
 
@@ -35,11 +39,51 @@ function mediaResponse(row: MediaRow) {
   return {
     id: row.id,
     filename: row.filename,
+    title: row.title || row.filename,
+    description: row.description,
     contentType: row.content_type,
     size: row.size,
     category: row.category,
+    eventDate: row.event_date,
     createdAt: row.created_at,
-    url: `/api/v1/media/${encodeURIComponent(row.id)}/file`,
+    url: row.url,
+  };
+}
+
+function queryText(url: URL, name: string, maximumLength: number): string {
+  const value = url.searchParams.get(name)?.trim() || '';
+  if (value.length > maximumLength) {
+    throw new HttpError(400, `${name} must be ${maximumLength} characters or fewer`);
+  }
+  return value;
+}
+
+function queryDate(url: URL, name: string): string | null {
+  const value = url.searchParams.get(name)?.trim() || '';
+  if (!value) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new HttpError(400, `${name} must use YYYY-MM-DD format`);
+  }
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  if (parsed.toISOString().slice(0, 10) !== value) {
+    throw new HttpError(400, `${name} is not a valid date`);
+  }
+  return value;
+}
+
+const GALLERY_CATEGORIES_SQL = "'Church Life', 'Liturgical Celebrations', 'Events', 'Community Outreach'";
+
+function publicGalleryResponse(row: MediaRow) {
+  return {
+    id: row.id,
+    title: row.title || row.filename,
+    description: row.description,
+    category: row.category,
+    eventDate: row.event_date,
+    createdAt: row.created_at,
+    contentType: row.content_type,
+    imageUrl: `/api/v1/gallery/${encodeURIComponent(row.id)}/file`,
   };
 }
 
@@ -60,7 +104,7 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
     const offset = parsePageParameter(url.searchParams.get("offset"), 0, 1_000_000);
     const [rows, count] = await Promise.all([
       env.PARISH_DB.prepare(
-        "SELECT id, object_key, filename, content_type, size, category, created_at FROM media ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        "SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media ORDER BY created_at DESC LIMIT ? OFFSET ?",
       )
         .bind(limit, offset)
         .all<MediaRow>(),
@@ -89,6 +133,9 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
   const url = new URL(request.url);
   const filename = sanitizeFilename(url.searchParams.get("filename"));
   const category = (url.searchParams.get("category") || "Parish Life").trim().slice(0, 80);
+  const title = queryText(url, "title", 160) || filename;
+  const description = queryText(url, "description", 2000);
+  const eventDate = queryDate(url, "eventDate");
   const id = crypto.randomUUID();
   const objectKey = id;
   const body = await readBodyWithinLimit(request, MAX_MEDIA_BYTES);
@@ -105,9 +152,9 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
     });
 
     const result = await env.PARISH_DB.prepare(
-      "INSERT INTO media (id, object_key, filename, content_type, size, category) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO media (id, object_key, filename, title, description, content_type, size, category, event_date, url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-      .bind(id, objectKey, filename, contentType, size, category)
+      .bind(id, objectKey, filename, title, description, contentType, size, category, eventDate, `/api/v1/media/${encodeURIComponent(id)}/file`)
       .run();
     if (!result.success) throw new Error("D1 failed to save media metadata");
   } catch (error) {
@@ -116,7 +163,7 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
   }
 
   const row = await env.PARISH_DB.prepare(
-    "SELECT id, object_key, filename, content_type, size, category, created_at FROM media WHERE id = ?",
+    "SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE id = ?",
   )
     .bind(id)
     .first<MediaRow>();
@@ -151,14 +198,79 @@ export async function handlePublicParishionerUpload(request: Request, env: Env):
       customMetadata: { originalFilename: filename },
     });
     const result = await env.PARISH_DB.prepare(
-      "INSERT INTO media (id, object_key, filename, content_type, size, category) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(id, id, filename, contentType, body.byteLength, category).run();
+      "INSERT INTO media (id, object_key, filename, content_type, size, category, url) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).bind(id, id, filename, contentType, body.byteLength, category, `/api/v1/media/${encodeURIComponent(id)}/file`).run();
     if (!result.success) throw new Error("D1 failed to save media metadata");
   } catch (error) {
     await env.MEDIA_BUCKET.delete(id);
     throw error;
   }
-  return jsonResponse({ media: { id, filename, contentType, size: body.byteLength, category } }, 201);
+  return jsonResponse({
+    media: {
+      id,
+      filename,
+      contentType,
+      size: body.byteLength,
+      category,
+      url: `/api/v1/media/${encodeURIComponent(id)}/file`,
+    },
+  }, 201);
+}
+
+export async function handlePublicGallery(
+  request: Request,
+  env: Env,
+  id?: string,
+  isFile = false,
+): Promise<Response> {
+  if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+
+  if (isFile) {
+    const row = await env.PARISH_DB.prepare(
+      `SELECT object_key FROM media WHERE id = ? AND category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+    )
+      .bind(id)
+      .first<{ object_key: string }>();
+    if (!row) throw new HttpError(404, "Gallery image not found");
+    const object = await env.MEDIA_BUCKET.get(row.object_key);
+    if (!object) throw new HttpError(404, "Gallery image file not found");
+    const headers = new Headers();
+    object.writeHttpMetadata(headers);
+    headers.set("ETag", object.httpEtag);
+    headers.set("Cache-Control", "public, max-age=3600");
+    return new Response(object.body, { headers });
+  }
+
+  if (id !== undefined) {
+    const row = await env.PARISH_DB.prepare(
+      `SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE id = ? AND category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+    )
+      .bind(id)
+      .first<MediaRow>();
+    if (!row) throw new HttpError(404, "Gallery image not found");
+    return jsonResponse({ media: publicGalleryResponse(row) });
+  }
+
+  const url = new URL(request.url);
+  const limit = parsePageParameter(url.searchParams.get("limit"), 50, MAX_PAGE_SIZE);
+  const offset = parsePageParameter(url.searchParams.get("offset"), 0, 1_000_000);
+  const [rows, count] = await Promise.all([
+    env.PARISH_DB.prepare(
+      `SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%' ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+    )
+      .bind(limit, offset)
+      .all<MediaRow>(),
+    env.PARISH_DB.prepare(
+      `SELECT COUNT(*) AS total FROM media WHERE category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+    )
+      .first<{ total: number }>(),
+  ]);
+  return jsonResponse({
+    media: rows.results.map(publicGalleryResponse),
+    total: count?.total ?? 0,
+    limit,
+    offset,
+  });
 }
 
 export async function handleMediaItem(
@@ -170,7 +282,7 @@ export async function handleMediaItem(
   if (isFile) {
     if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
     const row = await env.PARISH_DB.prepare(
-      "SELECT id, object_key, filename, content_type, size, category, created_at FROM media WHERE id = ?",
+      "SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE id = ?",
     )
       .bind(id)
       .first<MediaRow>();

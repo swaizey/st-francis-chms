@@ -11,6 +11,9 @@
     "db:migrate:local": "wrangler d1 migrations apply PARISH_DB --local",
     "db:migrate:remote": "wrangler d1 migrations apply PARISH_DB --remote",
     "admin:create-super-admin": "node scripts/create-super-admin.mjs",
+    "admin:create-admin": "node scripts/create-super-admin.mjs --role=admin",
+    "admin:reset-super-admin-password": "node scripts/create-super-admin.mjs --reset-password",
+    "admin:reset-admin-password": "node scripts/create-super-admin.mjs --role=admin --reset-password",
     "deploy:dry-run": "wrangler deploy --dry-run"
   },
   "devDependencies": {

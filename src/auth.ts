@@ -8,7 +8,7 @@ import {
   requiredText,
 } from "./http.js";
 
-const PASSWORD_ITERATIONS = 310_000;
+const PASSWORD_ITERATIONS = 100_000;
 
 const SESSION_LIFETIME_SECONDS = 12 * 60 * 60;
 
@@ -17,6 +17,7 @@ type AuthUser = {
   full_name: string;
   phone: string | null;
   email: string;
+  picture_url: string | null;
   password_hash: string | null;
   password_salt: string | null;
   google_sub: string | null;
@@ -116,6 +117,7 @@ function publicUser(user: AuthUser) {
     fullName: user.full_name,
     phone: user.phone,
     email: user.email,
+    pictureUrl: user.picture_url,
     role: user.role,
     mustChangePassword: user.must_change_password === 1,
   };
@@ -172,7 +174,7 @@ export async function authenticate(request: Request, env: Env): Promise<AuthUser
   if (!valid) throw new HttpError(401, "A valid sign-in session is required");
 
   const user = await env.PARISH_DB.prepare(
-    "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
+    "SELECT id, full_name, phone, email, picture_url, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
   )
     .bind(claims.sub)
     .first<AuthUser>();
@@ -191,144 +193,19 @@ export function requireAdmin(user: AuthUser): void {
   }
 }
 
-async function handleCredentialRegistration(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
-  const body = await readJsonObject(request);
-  const fullName = requiredText(body.fullName ?? body.name, "Full name", 120);
-  const phone = normalizePhone(body.phone);
-  const email = normalizeEmail(body.email);
-  const password = requiredPassword(body.password);
-  const { passwordHash, passwordSalt } = await hashPassword(password);
-  const id = crypto.randomUUID();
-  const result = await env.PARISH_DB.prepare(
-    "INSERT INTO auth_users (id, full_name, phone, email, password_hash, password_salt) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-  )
-    .bind(id, fullName, phone, email, passwordHash, passwordSalt)
-    .run();
-  if (!result.success) throw new Error("D1 failed to create the account");
-  if (result.meta.changes === 0) throw new HttpError(409, "An account with that email or phone already exists");
-
-  const user = await env.PARISH_DB.prepare(
-    "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
-  )
-    .bind(id)
-    .first<AuthUser>();
-  if (!user) throw new Error("Created account could not be read from D1");
-  return sessionResponse(user, await signSession(user, env), 201);
-}
-
 async function handleCredentialLogin(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
-  const identifier = requiredText(body.identifier ?? body.email ?? body.phone, "Email or phone", 254);
-  const isEmail = identifier.includes("@");
+  const email = normalizeEmail(body.email);
+  const phone = normalizePhone(body.phone);
   const user = await env.PARISH_DB.prepare(
-    "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE email = ? OR phone = ?",
+    "SELECT id, full_name, phone, email, picture_url, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE email = ? AND phone = ? AND role IN ('admin', 'super_admin')",
   )
-    .bind(isEmail ? identifier.trim().toLowerCase() : "", isEmail ? "" : identifier.replace(/[^\d+]/g, ""))
+    .bind(email, phone)
     .first<AuthUser>();
   const password = typeof body.password === "string" ? body.password : "";
   if (!user || !(await verifyPassword(password, user))) {
-    throw new HttpError(401, "Email/phone or password is incorrect");
-  }
-  return sessionResponse(user, await signSession(user, env));
-}
-
-async function handleGoogleLogin(request: Request, env: Env): Promise<Response> {
-  if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
-  if (!env.GOOGLE_CLIENT_ID) throw new HttpError(503, "Google sign-in is not configured");
-  const body = await readJsonObject(request);
-  const credential = requiredText(body.credential, "Google credential", 8192);
-  const tokenUrl = new URL("https://oauth2.googleapis.com/tokeninfo");
-  tokenUrl.searchParams.set("id_token", credential);
-
-  let tokenResponse: Response;
-  try {
-    tokenResponse = await fetch(tokenUrl);
-  } catch {
-    throw new HttpError(503, "Google sign-in is temporarily unavailable");
-  }
-  if (!tokenResponse.ok) throw new HttpError(401, "Google sign-in could not verify this account");
-  let claimsValue: unknown;
-  try {
-    claimsValue = await tokenResponse.json();
-  } catch {
-    throw new HttpError(503, "Google sign-in returned an invalid response");
-  }
-  if (typeof claimsValue !== "object" || claimsValue === null || Array.isArray(claimsValue)) {
-    throw new HttpError(503, "Google sign-in returned an invalid response");
-  }
-  const claims = claimsValue as {
-    aud?: string;
-    iss?: string;
-    exp?: string;
-    sub?: string;
-    email?: string;
-    email_verified?: string;
-    name?: string;
-  };
-  if (
-    claims.aud !== env.GOOGLE_CLIENT_ID ||
-    (claims.iss !== "accounts.google.com" && claims.iss !== "https://accounts.google.com") ||
-    !claims.exp ||
-    Number(claims.exp) <= Math.floor(Date.now() / 1000) ||
-    !claims.sub ||
-    claims.email_verified !== "true"
-  ) {
-    throw new HttpError(401, "Google sign-in could not verify this account");
-  }
-
-  const email = normalizeEmail(claims.email);
-  let user = await env.PARISH_DB.prepare(
-    "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE google_sub = ?",
-  )
-    .bind(claims.sub)
-    .first<AuthUser>();
-  if (!user) {
-    user = await env.PARISH_DB.prepare(
-      "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE email = ?",
-    )
-      .bind(email)
-      .first<AuthUser>();
-    if (user) {
-      if (user.google_sub && user.google_sub !== claims.sub) {
-        throw new HttpError(409, "This email is already linked to another Google account");
-      }
-      const linked = await env.PARISH_DB.prepare(
-        "UPDATE auth_users SET google_sub = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND google_sub IS NULL",
-      )
-        .bind(claims.sub, user.id)
-        .run();
-      if (!linked.success) throw new Error("D1 failed to link the Google account");
-      if (linked.meta.changes !== 1) {
-        const linkedUser = await env.PARISH_DB.prepare(
-          "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
-        )
-          .bind(user.id)
-          .first<AuthUser>();
-        if (!linkedUser || linkedUser.google_sub !== claims.sub) {
-          throw new HttpError(409, "This email is already linked to another Google account");
-        }
-        user = linkedUser;
-      } else {
-        user.google_sub = claims.sub;
-      }
-    } else {
-      const id = crypto.randomUUID();
-      const fullName = requiredText(claims.name ?? email.split("@")[0], "Google profile name", 120);
-      const created = await env.PARISH_DB.prepare(
-        "INSERT INTO auth_users (id, full_name, email, google_sub) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
-      )
-        .bind(id, fullName, email, claims.sub)
-        .run();
-      if (!created.success) throw new Error("D1 failed to create the Google account");
-      user = await env.PARISH_DB.prepare(
-        "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE google_sub = ?",
-      )
-        .bind(claims.sub)
-        .first<AuthUser>();
-      if (!user) throw new HttpError(409, "This Google account could not be registered");
-    }
+    throw new HttpError(401, "Email, phone, or password is incorrect");
   }
   return sessionResponse(user, await signSession(user, env));
 }
@@ -357,7 +234,7 @@ async function handlePasswordChange(
   if (!result.success || result.meta.changes !== 1) throw new Error("D1 failed to update the password");
 
   const updated = await env.PARISH_DB.prepare(
-    "SELECT id, full_name, phone, email, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
+    "SELECT id, full_name, phone, email, picture_url, password_hash, password_salt, google_sub, role, must_change_password, auth_version, created_at FROM auth_users WHERE id = ?",
   )
     .bind(user.id)
     .first<AuthUser>();
@@ -365,13 +242,19 @@ async function handlePasswordChange(
   return sessionResponse(updated, await signSession(updated, env));
 }
 
-async function handleAdminAccounts(request: Request, env: Env, user: AuthUser): Promise<Response> {
+async function handleAdminAccounts(
+  request: Request,
+  env: Env,
+  user: AuthUser,
+  targetId?: string,
+): Promise<Response> {
   if (user.must_change_password) {
     throw new HttpError(403, "Change the temporary password before continuing");
   }
   if (user.role !== "super_admin") throw new HttpError(403, "Super administrator access is required");
 
   if (request.method === "GET") {
+    if (targetId !== undefined) throw new HttpError(405, "Method not allowed");
     const accounts = await env.PARISH_DB.prepare(
       "SELECT id, full_name, phone, email, role, created_at FROM auth_users ORDER BY created_at DESC LIMIT 200",
     ).all<Pick<AuthUser, "id" | "full_name" | "phone" | "email" | "role" | "created_at">>();
@@ -387,24 +270,29 @@ async function handleAdminAccounts(request: Request, env: Env, user: AuthUser): 
     });
   }
 
-  if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
-  const body = await readJsonObject(request);
-  const email = normalizeEmail(body.email);
-  const target = await env.PARISH_DB.prepare("SELECT id, role FROM auth_users WHERE email = ?")
-    .bind(email)
-    .first<{ id: string; role: AuthUser["role"] }>();
-  if (!target) throw new HttpError(404, "Account not found");
-  if (target.role === "admin") throw new HttpError(409, "The ordinary administrator role is already assigned");
-  if (target.role === "super_admin") throw new HttpError(409, "This account is already a super administrator");
+  if (request.method === "DELETE") {
+    if (!targetId) throw new HttpError(400, "Account ID is required");
+    if (targetId === user.id) throw new HttpError(409, "You cannot delete your own account");
 
-  const result = await env.PARISH_DB.prepare(
-    "UPDATE auth_users SET role = 'admin', auth_version = auth_version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND role = 'parishioner' AND NOT EXISTS (SELECT 1 FROM auth_users WHERE role = 'admin')",
-  )
-    .bind(target.id)
-    .run();
-  if (!result.success) throw new Error("D1 failed to assign the administrator role");
-  if (result.meta.changes !== 1) throw new HttpError(409, "The ordinary administrator role is already assigned");
-  return jsonResponse({ message: "Administrator role assigned" });
+    const target = await env.PARISH_DB.prepare("SELECT role FROM auth_users WHERE id = ?")
+      .bind(targetId)
+      .first<{ role: AuthUser["role"] }>();
+    if (!target) throw new HttpError(404, "Account not found");
+    if (target.role === "super_admin") {
+      throw new HttpError(409, "Super administrator accounts cannot be deleted here");
+    }
+
+    const result = await env.PARISH_DB.prepare(
+      "DELETE FROM auth_users WHERE id = ? AND role <> 'super_admin'",
+    )
+      .bind(targetId)
+      .run();
+    if (!result.success) throw new Error("D1 failed to delete the account");
+    if (result.meta.changes !== 1) throw new HttpError(409, "This account cannot be deleted");
+    return new Response(null, { status: 204 });
+  }
+
+  throw new HttpError(405, "Method not allowed");
 }
 
 async function handleAdminPasswordReset(
@@ -426,14 +314,14 @@ async function handleAdminPasswordReset(
     .bind(targetId)
     .first<{ id: string; role: AuthUser["role"] }>();
   if (!target) throw new HttpError(404, "Account not found");
-  if (target.role === "super_admin") {
-    throw new HttpError(409, "A super administrator password cannot be reset this way");
+  if (target.role !== "admin") {
+    throw new HttpError(409, "Only ordinary administrator accounts can be reset");
   }
 
   const temporaryPassword = base64UrlEncode(crypto.getRandomValues(new Uint8Array(24)));
   const { passwordHash, passwordSalt } = await hashPassword(temporaryPassword);
   const result = await env.PARISH_DB.prepare(
-    "UPDATE auth_users SET password_hash = ?, password_salt = ?, must_change_password = 1, auth_version = auth_version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND role != 'super_admin'",
+    "UPDATE auth_users SET password_hash = ?, password_salt = ?, must_change_password = 1, auth_version = auth_version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ? AND role = 'admin'",
   )
     .bind(passwordHash, passwordSalt, target.id)
     .run();
@@ -452,24 +340,35 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return difference === 0;
 }
 
-export async function handleAuthRoute(request: Request, env: Env, action: string): Promise<Response> {
-  if (action === "register") return handleCredentialRegistration(request, env);
+export async function handleAuthRoute(
+  request: Request,
+  env: Env,
+  action: string,
+  targetId?: string,
+): Promise<Response> {
+  if (action === "register") {
+    throw new HttpError(410, "Account registration is disabled; contact an administrator");
+  }
   if (action === "login") return handleCredentialLogin(request, env);
-  if (action === "google") return handleGoogleLogin(request, env);
+  if (action === "google") throw new HttpError(410, "Google sign-in is disabled");
   if (action === "me") {
     if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
     const user = await authenticate(request, env);
+    if (user.role !== "admin" && user.role !== "super_admin") {
+      throw new HttpError(403, "Administrator access is required");
+    }
     return jsonResponse({ user: publicUser(user) });
   }
   if (action === "change-password") {
     const user = await authenticate(request, env);
     return handlePasswordChange(request, env, user);
   }
-  if (action === "users" || action === "admins") {
+  if (action === "users") {
     const user = await authenticate(request, env);
-    if (action === "users" && request.method !== "GET") throw new HttpError(405, "Method not allowed");
-    if (action === "admins" && request.method !== "POST") throw new HttpError(405, "Method not allowed");
-    return handleAdminAccounts(request, env, user);
+    return handleAdminAccounts(request, env, user, targetId);
+  }
+  if (action === "admins") {
+    throw new HttpError(410, "Administrator accounts are created from the shell");
   }
   if (action === "reset-password") {
     const user = await authenticate(request, env);

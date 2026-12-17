@@ -1,7 +1,17 @@
 import { authenticate, handleAuthRoute, requireAdmin } from "./auth.js";
+import { handleAdminContactMessages, handlePublicContactMessage } from "./contactMessages.js";
 import { HttpError, errorResponse, jsonResponse } from "./http.js";
-import { handleMediaCollection, handleMediaItem, handlePublicParishionerUpload } from "./media.js";
-import { handlePublicParishionerRegistration } from "./parishioners.js";
+import { handleMediaCollection, handleMediaItem, handlePublicGallery, handlePublicParishionerUpload } from "./media.js";
+import { handleMassSchedule } from "./massSchedule.js";
+import {
+  handleAdminFamilyCount,
+  handlePublicFamilySearch,
+  handlePublicParishionerPhoneCheck,
+  handlePublicParishionerRegistration,
+} from "./parishioners.js";
+import { handlePublicAnnouncements } from "./publicAnnouncements.js";
+import { handlePublicEvents } from "./publicEvents.js";
+import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publicPastoralTeam.js";
 import { handleRecords, parseResource } from "./records.js";
 
 function allowedOrigins(env: Env): Set<string> {
@@ -45,10 +55,77 @@ async function route(request: Request, env: Env): Promise<Response> {
     throw new HttpError(404, "Not found");
   }
 
-  if (segments[2] === "auth" && segments.length === 4) {
-    return handleAuthRoute(request, env, segments[3]);
+  if (segments[2] === "auth" && (segments.length === 4 || segments.length === 5)) {
+    if (segments.length === 5 && segments[3] !== "users") throw new HttpError(404, "Not found");
+    const targetId = segments.length === 5 ? segments[4] : undefined;
+    if (targetId !== undefined && (!targetId || targetId.length > 128)) {
+      throw new HttpError(400, "Invalid account ID");
+    }
+    return handleAuthRoute(request, env, segments[3], targetId);
   }
 
+  if (segments[2] === "announcements" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid announcement ID");
+    }
+    return handlePublicAnnouncements(request, env, id);
+  }
+
+  if (segments[2] === "events" && segments.length === 3) {
+    return handlePublicEvents(request, env);
+  }
+
+  if (segments[2] === "pastoral-team" && segments.length === 3) {
+    return handlePublicPastoralTeam(request, env);
+  }
+  if (
+    segments[2] === "pastoral-team" &&
+    segments.length === 5 &&
+    segments[4] === "image"
+  ) {
+    const id = segments[3];
+    if (!id || id.length > 128) throw new HttpError(400, "Invalid pastoral team member ID");
+    return handlePublicPastoralTeamImage(request, env, id);
+  }
+
+  if (segments[2] === "gallery" && segments.length === 3) {
+    return handlePublicGallery(request, env);
+  }
+  if (segments[2] === "gallery" && segments.length === 4) {
+    const id = segments[3];
+    if (!id || id.length > 128) throw new HttpError(400, "Invalid gallery image ID");
+    return handlePublicGallery(request, env, id);
+  }
+  if (segments[2] === "gallery" && segments.length === 5 && segments[4] === "file") {
+    const id = segments[3];
+    if (!id || id.length > 128) throw new HttpError(400, "Invalid gallery image ID");
+    return handlePublicGallery(request, env, id, true);
+  }
+
+  if (segments[2] === "mass-schedule" && segments.length === 3 && request.method === "GET") {
+    return handleMassSchedule(request, env);
+  }
+
+  if (segments[2] === "contact-messages" && segments.length === 3 && request.method === "POST") {
+    return handlePublicContactMessage(request, env);
+  }
+
+  if (
+    segments[2] === "parishioners" &&
+    segments[3] === "check-phone" &&
+    segments.length === 4
+  ) {
+    return handlePublicParishionerPhoneCheck(request, env);
+  }
+  if (
+    segments[2] === "parishioners" &&
+    segments[3] === "families" &&
+    segments[4] === "search" &&
+    segments.length === 5
+  ) {
+    return handlePublicFamilySearch(request, env);
+  }
   if (
     segments[2] === "parishioners" &&
     segments[3] === "register" &&
@@ -63,13 +140,45 @@ async function route(request: Request, env: Env): Promise<Response> {
   const user = await authenticate(request, env);
   requireAdmin(user);
 
+  if (
+    segments[2] === "parishioners" &&
+    segments[3] === "families" &&
+    segments[4] === "count" &&
+    segments.length === 5
+  ) {
+    return handleAdminFamilyCount(request, env);
+  }
+
   if (segments[2] === "records" && (segments.length === 4 || segments.length === 5)) {
     const resource = parseResource(segments[3]);
     const id = segments.length === 5 ? segments[4] : undefined;
     if (id !== undefined && (!id || id.length > 128)) {
       throw new HttpError(400, "Invalid record ID");
     }
+    if (
+      resource === "users" &&
+      request.method !== "GET" &&
+      user.role !== "super_admin"
+    ) {
+      throw new HttpError(403, "Only a super administrator can manage the pastoral team");
+    }
     return handleRecords(request, env, resource, id);
+  }
+
+  if (segments[2] === "mass-schedule" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid mass schedule ID");
+    }
+    return handleMassSchedule(request, env, id);
+  }
+
+  if (segments[2] === "contact-messages" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid contact message ID");
+    }
+    return handleAdminContactMessages(request, env, id);
   }
 
   if (segments[2] === "media" && segments.length === 3) {
