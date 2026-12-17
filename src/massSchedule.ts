@@ -5,7 +5,17 @@ import {
   requiredText,
 } from "./http.js";
 
-const MASS_ICONS = new Set(["sun", "calendar", "cross", "star"]);
+const MASS_ICONS = new Set([
+  "sun",
+  "calendar",
+  "cross",
+  "star",
+  "marriage",
+  "baptism",
+  "chalice",
+  "confession",
+  "dove",
+]);
 
 type MassScheduleRow = {
   id: string;
@@ -48,7 +58,7 @@ async function listSchedules(env: Env): Promise<Response> {
 
 function readIcon(value: unknown): string {
   if (typeof value !== "string" || !MASS_ICONS.has(value)) {
-    throw new HttpError(400, "Icon must be sun, calendar, cross, or star");
+    throw new HttpError(400, "Icon must be one of the supported Mass schedule icons");
   }
   return value;
 }

@@ -7,6 +7,11 @@ import {
 } from "./http.js";
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+const RESERVED_GALLERY_CATEGORIES = new Set([
+  "Parishioner Profile",
+  "Sacrament Certificate",
+  "Pastoral Team",
+]);
 
 const MEDIA_TYPES = new Set([
   "image/jpeg",
@@ -72,8 +77,6 @@ function queryDate(url: URL, name: string): string | null {
   return value;
 }
 
-const GALLERY_CATEGORIES_SQL = "'Church Life', 'Liturgical Celebrations', 'Events', 'Community Outreach'";
-
 function publicGalleryResponse(row: MediaRow) {
   return {
     id: row.id,
@@ -132,7 +135,14 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
 
   const url = new URL(request.url);
   const filename = sanitizeFilename(url.searchParams.get("filename"));
-  const category = (url.searchParams.get("category") || "Parish Life").trim().slice(0, 80);
+  const requestedCategory = url.searchParams.get("category")?.trim() || "";
+  const category = requestedCategory || "Parish Life";
+  if (category.length > 80) {
+    throw new HttpError(400, "Gallery category must be 80 characters or fewer");
+  }
+  const isGalleryImage = contentType.startsWith("image/")
+    && Boolean(requestedCategory)
+    && !RESERVED_GALLERY_CATEGORIES.has(category);
   const title = queryText(url, "title", 160) || filename;
   const description = queryText(url, "description", 2000);
   const eventDate = queryDate(url, "eventDate");
@@ -151,12 +161,22 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
       customMetadata: { originalFilename: filename },
     });
 
-    const result = await env.PARISH_DB.prepare(
+    const statements = [];
+    if (isGalleryImage) {
+      statements.push(
+        env.PARISH_DB.prepare(
+          "INSERT INTO gallery_categories (category) VALUES (?) ON CONFLICT(category) DO NOTHING",
+        ).bind(category),
+      );
+    }
+    statements.push(env.PARISH_DB.prepare(
       "INSERT INTO media (id, object_key, filename, title, description, content_type, size, category, event_date, url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-      .bind(id, objectKey, filename, title, description, contentType, size, category, eventDate, `/api/v1/media/${encodeURIComponent(id)}/file`)
-      .run();
-    if (!result.success) throw new Error("D1 failed to save media metadata");
+      .bind(id, objectKey, filename, title, description, contentType, size, category, eventDate, `/api/v1/media/${encodeURIComponent(id)}/file`));
+    const results = await env.PARISH_DB.batch(statements);
+    if (results.some((result) => !result.success)) {
+      throw new Error("D1 failed to save media metadata");
+    }
   } catch (error) {
     await env.MEDIA_BUCKET.delete(objectKey);
     throw error;
@@ -222,12 +242,20 @@ export async function handlePublicGallery(
   env: Env,
   id?: string,
   isFile = false,
+  categoriesOnly = false,
 ): Promise<Response> {
   if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
 
+  if (categoriesOnly) {
+    const categories = await env.PARISH_DB.prepare(
+      "SELECT category FROM gallery_categories ORDER BY category",
+    ).all<{ category: string }>();
+    return jsonResponse({ categories: categories.results.map((row) => row.category) });
+  }
+
   if (isFile) {
     const row = await env.PARISH_DB.prepare(
-      `SELECT object_key FROM media WHERE id = ? AND category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+      "SELECT media.object_key FROM media JOIN gallery_categories ON gallery_categories.category = media.category WHERE media.id = ? AND media.content_type LIKE 'image/%'",
     )
       .bind(id)
       .first<{ object_key: string }>();
@@ -243,7 +271,7 @@ export async function handlePublicGallery(
 
   if (id !== undefined) {
     const row = await env.PARISH_DB.prepare(
-      `SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE id = ? AND category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+      "SELECT media.id, media.object_key, media.filename, media.title, media.description, media.content_type, media.size, media.category, media.event_date, media.url, media.created_at FROM media JOIN gallery_categories ON gallery_categories.category = media.category WHERE media.id = ? AND media.content_type LIKE 'image/%'",
     )
       .bind(id)
       .first<MediaRow>();
@@ -254,19 +282,23 @@ export async function handlePublicGallery(
   const url = new URL(request.url);
   const limit = parsePageParameter(url.searchParams.get("limit"), 50, MAX_PAGE_SIZE);
   const offset = parsePageParameter(url.searchParams.get("offset"), 0, 1_000_000);
-  const [rows, count] = await Promise.all([
+  const [rows, count, categories] = await Promise.all([
     env.PARISH_DB.prepare(
-      `SELECT id, object_key, filename, title, description, content_type, size, category, event_date, url, created_at FROM media WHERE category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%' ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+      "SELECT media.id, media.object_key, media.filename, media.title, media.description, media.content_type, media.size, media.category, media.event_date, media.url, media.created_at FROM media JOIN gallery_categories ON gallery_categories.category = media.category WHERE media.content_type LIKE 'image/%' ORDER BY media.created_at DESC LIMIT ? OFFSET ?",
     )
       .bind(limit, offset)
       .all<MediaRow>(),
     env.PARISH_DB.prepare(
-      `SELECT COUNT(*) AS total FROM media WHERE category IN (${GALLERY_CATEGORIES_SQL}) AND content_type LIKE 'image/%'`,
+      "SELECT COUNT(*) AS total FROM media JOIN gallery_categories ON gallery_categories.category = media.category WHERE media.content_type LIKE 'image/%'",
     )
       .first<{ total: number }>(),
+    env.PARISH_DB.prepare(
+      "SELECT category FROM gallery_categories ORDER BY category",
+    ).all<{ category: string }>(),
   ]);
   return jsonResponse({
     media: rows.results.map(publicGalleryResponse),
+    categories: categories.results.map((row) => row.category),
     total: count?.total ?? 0,
     limit,
     offset,
