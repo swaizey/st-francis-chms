@@ -4,6 +4,7 @@ import { HttpError, errorResponse, jsonResponse } from "./http.js";
 import { handleMediaCollection, handleMediaItem, handlePublicGallery, handlePublicParishionerUpload } from "./media.js";
 import { handleMassSchedule } from "./massSchedule.js";
 import {
+  handleAdminFamilies,
   handleAdminFamilyCount,
   handlePublicFamilySearch,
   handlePublicParishionerPhoneCheck,
@@ -118,6 +119,14 @@ async function route(request: Request, env: Env): Promise<Response> {
   ) {
     return handlePublicParishionerPhoneCheck(request, env);
   }
+  if (
+    segments[2] === "parishioners" &&
+    segments[3] === "families" &&
+    segments.length === 4
+  ) {
+    return handleAdminFamilies(request, env);
+  }
+
   if (
     segments[2] === "parishioners" &&
     segments[3] === "families" &&

@@ -80,6 +80,7 @@ Authentication endpoints:
 | `POST` | `/api/v1/parishioners/register` | Public parishioner registration; no bearer token or login account |
 | `POST` | `/api/v1/parishioners/check-phone` | Check whether a phone number is already registered |
 | `POST` | `/api/v1/parishioners/families/search` | Find exact-name family matches and their member names |
+| `GET` | `/api/v1/parishioners/families` | List family records and their members (administrator; supports `limit` and `offset`) |
 | `GET` | `/api/v1/parishioners/families/count` | Count registered families (administrator) |
 | `POST` | `/api/v1/auth/change-password` | Change a password using the current session |
 | `GET` | `/api/v1/auth/users` | List accounts for super admins |
