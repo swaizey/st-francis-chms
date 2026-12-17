@@ -106,22 +106,14 @@ function normalizedName(value: string): string {
   return value.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 }
 
-export async function handlePublicParishionerPhoneCheck(
-  request: Request,
-  env: Env,
-): Promise<Response> {
-  if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
-  const body = await readJsonObject(request);
-  const phone = normalizePhone(body.phone);
-  const existing = await env.PARISH_DB.prepare(
-    "SELECT id FROM parishioner_registrations WHERE phone = ? LIMIT 1",
-  ).bind(phone).first<{ id: string }>();
-  return jsonResponse({ available: !existing });
-}
-
 type FamilyRow = {
   id: string;
   family_name: string;
+};
+
+type FamilySearchRow = {
+  family_id: string;
+  member_name: string | null;
 };
 
 type ExistingFamilyMemberRow = {
@@ -131,6 +123,52 @@ type ExistingFamilyMemberRow = {
   relationship: string;
   parishioner_id: string | null;
 };
+
+function parseSelectedFamilyMembers(value: unknown): string[] | null {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length > 200) {
+    throw new HttpError(400, "Selected family members are invalid");
+  }
+  return value.map((name, index) => requiredText(name, `Selected family member ${index + 1}`, 120));
+}
+
+async function findSelectedFamilyId(
+  env: Env,
+  familyName: string,
+  selectedMemberNames: string[],
+): Promise<string> {
+  const result = await env.PARISH_DB.prepare(
+    `SELECT families.id AS family_id, family_members.full_name AS member_name
+     FROM families
+     LEFT JOIN family_members ON family_members.family_id = families.id
+     WHERE families.id IN (
+       SELECT id FROM families
+       WHERE family_name = ? COLLATE NOCASE
+       ORDER BY created_at DESC
+       LIMIT 20
+     )
+     ORDER BY families.created_at DESC, family_members.full_name COLLATE NOCASE`,
+  ).bind(familyName).all<FamilySearchRow>();
+
+  const membersByFamily = new Map<string, string[]>();
+  for (const row of result.results) {
+    const members = membersByFamily.get(row.family_id) ?? [];
+    if (row.member_name !== null) members.push(row.member_name);
+    membersByFamily.set(row.family_id, members);
+  }
+
+  const normalizedSelectedNames = selectedMemberNames.map(normalizedName).sort();
+  for (const [familyId, members] of membersByFamily) {
+    const normalizedNames = members.map(normalizedName).sort();
+    if (
+      normalizedNames.length === normalizedSelectedNames.length
+      && normalizedNames.every((name, index) => name === normalizedSelectedNames[index])
+    ) {
+      return familyId;
+    }
+  }
+  throw new HttpError(400, "The selected family could not be matched. Search again and select it.");
+}
 
 export async function handlePublicFamilySearch(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
@@ -144,21 +182,20 @@ export async function handlePublicFamilySearch(request: Request, env: Env): Prom
   const familyIds = familyRows.results.map((family) => family.id);
   const placeholders = familyIds.map(() => "?").join(", ");
   const memberRows = await env.PARISH_DB.prepare(
-    `SELECT family_id, full_name, relationship
+    `SELECT family_id, full_name
      FROM family_members
      WHERE family_id IN (${placeholders})
      ORDER BY full_name COLLATE NOCASE`,
-  ).bind(...familyIds).all<Pick<ExistingFamilyMemberRow, "family_id" | "full_name" | "relationship">>();
-  const membersByFamily = new Map<string, { name: string; relationship: string }[]>();
+  ).bind(...familyIds).all<{ family_id: string; full_name: string }>();
+  const membersByFamily = new Map<string, { name: string }[]>();
   for (const member of memberRows.results) {
     const members = membersByFamily.get(member.family_id) ?? [];
-    members.push({ name: member.full_name, relationship: member.relationship });
+    members.push({ name: member.full_name });
     membersByFamily.set(member.family_id, members);
   }
 
   return jsonResponse({
     families: familyRows.results.map((family) => ({
-      id: family.id,
       familyName: family.family_name,
       members: membersByFamily.get(family.id) ?? [],
     })),
@@ -234,6 +271,15 @@ export async function handlePublicParishionerRegistration(
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
 
   const body = await readJsonObject(request);
+  if (body.checkPhoneOnly === true) {
+    const phone = normalizePhone(body.phone);
+    const existing = await env.PARISH_DB.prepare(
+      "SELECT id FROM parishioner_registrations WHERE phone = ? LIMIT 1",
+    ).bind(phone).first<{ id: string }>();
+    if (existing) throw new HttpError(409, "This phone number is already taken");
+    return new Response(null, { status: 204 });
+  }
+
   const fullName = requiredText(body.fullName, "Full name", 120);
   const phone = normalizePhone(body.phone);
   const houseAddress = requiredText(body.houseAddress, "Address", 300);
@@ -246,7 +292,10 @@ export async function handlePublicParishionerRegistration(
   }
 
   const familyName = requiredText(body.familyName, "Family name", 120);
-  const selectedFamilyId = optionalText(body.familyId, "Family", 128);
+  const selectedFamilyMembers = parseSelectedFamilyMembers(body.selectedFamilyMembers);
+  const selectedFamilyId = selectedFamilyMembers === null
+    ? null
+    : await findSelectedFamilyId(env, familyName, selectedFamilyMembers);
   const roleInFamily = optionalText(body.roleInFamily, "Role in family", 80);
   const motherName = optionalText(body.motherName, "Mother's name", 120);
   const fatherName = optionalText(body.fatherName, "Father's name", 120);
@@ -290,7 +339,7 @@ export async function handlePublicParishionerRegistration(
   const existingPhone = await env.PARISH_DB.prepare(
     "SELECT id FROM parishioner_registrations WHERE phone = ? LIMIT 1",
   ).bind(phone).first<{ id: string }>();
-  if (existingPhone) throw new HttpError(409, "This phone number is already registered");
+  if (existingPhone) throw new HttpError(409, "This phone number is already taken");
 
   let familyId: string = crypto.randomUUID();
   let existingFamilyMembers: ExistingFamilyMemberRow[] = [];

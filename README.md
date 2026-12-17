@@ -64,7 +64,8 @@ accounts must change their initial password after the first successful
 sign-in. Google sign-in and public account registration are disabled.
 
 Parishioner registration is a separate public form and does not create a
-sign-in account. A submission creates a parish family, the registrant and
+sign-in account. The form checks for an already-taken phone number when
+submitted. A submission creates a parish family, the registrant and
 family-member rows, the selected sacraments and societies, plus a compatible
 parishioner record for the admin list. Single registrants are linked to at least
 one named parent; married registrants can add up to 30 family members. The
@@ -78,8 +79,7 @@ Authentication endpoints:
 | `POST` | `/api/v1/auth/login` | Admin sign-in with `email`, `phone`, and `password` |
 | `GET` | `/api/v1/auth/me` | Read the authenticated account |
 | `POST` | `/api/v1/parishioners/register` | Public parishioner registration; no bearer token or login account |
-| `POST` | `/api/v1/parishioners/check-phone` | Check whether a phone number is already registered |
-| `POST` | `/api/v1/parishioners/families/search` | Find exact-name family matches and their member names |
+| `POST` | `/api/v1/parishioners/families/search` | Find exact-name family matches and member names (without family IDs or relationships) |
 | `GET` | `/api/v1/parishioners/families` | List family records and their members (administrator; supports `limit` and `offset`) |
 | `GET` | `/api/v1/parishioners/families/count` | Count registered families (administrator) |
 | `POST` | `/api/v1/auth/change-password` | Change a password using the current session |
@@ -104,6 +104,9 @@ with the account holder through a secure channel.
 | `GET` | `/api/v1/announcements` | List published announcements; supports `limit` and `offset` |
 | `GET` | `/api/v1/announcements/:id` | Read a published announcement |
 | `GET` | `/api/v1/events` | List upcoming parish activities; supports `limit` and `offset` |
+| `GET` | `/api/v1/events/:id` | Read a single upcoming event |
+| `GET` | `/api/v1/societies` | List active parish societies; supports `limit` and `offset` |
+| `GET` | `/api/v1/societies/:id` | Read an active parish society |
 | `GET` | `/api/v1/pastoral-team` | List pastoral team names, roles, positions, phone numbers, and portrait URLs |
 | `GET` | `/api/v1/pastoral-team/:id/image` | Stream a pastoral team portrait |
 | `GET` | `/api/v1/gallery` | List public gallery images; supports `limit` and `offset` |

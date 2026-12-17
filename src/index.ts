@@ -7,12 +7,12 @@ import {
   handleAdminFamilies,
   handleAdminFamilyCount,
   handlePublicFamilySearch,
-  handlePublicParishionerPhoneCheck,
   handlePublicParishionerRegistration,
 } from "./parishioners.js";
 import { handlePublicAnnouncements } from "./publicAnnouncements.js";
 import { handlePublicEvents } from "./publicEvents.js";
 import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publicPastoralTeam.js";
+import { handlePublicSocieties } from "./publicSocieties.js";
 import { handleRecords, parseResource } from "./records.js";
 
 function allowedOrigins(env: Env): Set<string> {
@@ -73,8 +73,20 @@ async function route(request: Request, env: Env): Promise<Response> {
     return handlePublicAnnouncements(request, env, id);
   }
 
-  if (segments[2] === "events" && segments.length === 3) {
-    return handlePublicEvents(request, env);
+  if (segments[2] === "events" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid event ID");
+    }
+    return handlePublicEvents(request, env, id);
+  }
+
+  if (segments[2] === "societies" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid society ID");
+    }
+    return handlePublicSocieties(request, env, id);
   }
 
   if (segments[2] === "pastoral-team" && segments.length === 3) {
@@ -117,21 +129,6 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   if (
     segments[2] === "parishioners" &&
-    segments[3] === "check-phone" &&
-    segments.length === 4
-  ) {
-    return handlePublicParishionerPhoneCheck(request, env);
-  }
-  if (
-    segments[2] === "parishioners" &&
-    segments[3] === "families" &&
-    segments.length === 4
-  ) {
-    return handleAdminFamilies(request, env);
-  }
-
-  if (
-    segments[2] === "parishioners" &&
     segments[3] === "families" &&
     segments[4] === "search" &&
     segments.length === 5
@@ -151,6 +148,14 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const user = await authenticate(request, env);
   requireAdmin(user);
+
+  if (
+    segments[2] === "parishioners" &&
+    segments[3] === "families" &&
+    segments.length === 4
+  ) {
+    return handleAdminFamilies(request, env);
+  }
 
   if (
     segments[2] === "parishioners" &&
