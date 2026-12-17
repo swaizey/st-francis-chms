@@ -1,7 +1,9 @@
 import {
   HttpError,
   jsonResponse,
+  MAX_PAGE_SIZE,
   normalizePhone,
+  parsePageParameter,
   readJsonObject,
   requiredText,
 } from "./http.js";
@@ -170,6 +172,59 @@ export async function handleAdminFamilyCount(request: Request, env: Env): Promis
   ).first<{ total: number }>();
   if (!result) throw new Error("D1 did not return the family count");
   return jsonResponse({ total: result.total });
+}
+
+export async function handleAdminFamilies(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+  const url = new URL(request.url);
+  const limit = parsePageParameter(url.searchParams.get("limit"), 50, MAX_PAGE_SIZE);
+  const offset = parsePageParameter(url.searchParams.get("offset"), 0, 1_000_000);
+  const [familyRows, count] = await Promise.all([
+    env.PARISH_DB.prepare(
+      "SELECT id, family_name, created_at FROM families ORDER BY created_at DESC LIMIT ? OFFSET ?",
+    ).bind(limit, offset).all<{
+      id: string;
+      family_name: string;
+      created_at: string;
+    }>(),
+    env.PARISH_DB.prepare(
+      "SELECT COUNT(*) AS total FROM families",
+    ).first<{ total: number }>(),
+  ]);
+  if (!count) throw new Error("D1 did not return the family count");
+
+  const familyIds = familyRows.results.map((family) => family.id);
+  const membersByFamily = new Map<string, { name: string; relationship: string }[]>();
+  if (familyIds.length > 0) {
+    const placeholders = familyIds.map(() => "?").join(", ");
+    const memberRows = await env.PARISH_DB.prepare(
+      `SELECT family_id, full_name, relationship
+       FROM family_members
+       WHERE family_id IN (${placeholders})
+       ORDER BY full_name COLLATE NOCASE`,
+    ).bind(...familyIds).all<{
+      family_id: string;
+      full_name: string;
+      relationship: string;
+    }>();
+    for (const member of memberRows.results) {
+      const members = membersByFamily.get(member.family_id) ?? [];
+      members.push({ name: member.full_name, relationship: member.relationship });
+      membersByFamily.set(member.family_id, members);
+    }
+  }
+
+  return jsonResponse({
+    families: familyRows.results.map((family) => ({
+      id: family.id,
+      familyName: family.family_name,
+      createdAt: family.created_at,
+      members: membersByFamily.get(family.id) ?? [],
+    })),
+    total: count.total,
+    limit,
+    offset,
+  });
 }
 
 export async function handlePublicParishionerRegistration(
