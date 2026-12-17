@@ -2,6 +2,7 @@ import { authenticate, handleAuthRoute, requireAdmin } from "./auth.js";
 import { HttpError, errorResponse, jsonResponse } from "./http.js";
 import { handleMediaCollection, handleMediaItem, handlePublicParishionerUpload } from "./media.js";
 import { handlePublicParishionerRegistration } from "./parishioners.js";
+import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publicPastoralTeam.js";
 import { handleRecords, parseResource } from "./records.js";
 
 function allowedOrigins(env: Env): Set<string> {
@@ -45,8 +46,26 @@ async function route(request: Request, env: Env): Promise<Response> {
     throw new HttpError(404, "Not found");
   }
 
-  if (segments[2] === "auth" && segments.length === 4) {
-    return handleAuthRoute(request, env, segments[3]);
+  if (segments[2] === "auth" && (segments.length === 4 || segments.length === 5)) {
+    if (segments.length === 5 && segments[3] !== "users") throw new HttpError(404, "Not found");
+    const targetId = segments.length === 5 ? segments[4] : undefined;
+    if (targetId !== undefined && (!targetId || targetId.length > 128)) {
+      throw new HttpError(400, "Invalid account ID");
+    }
+    return handleAuthRoute(request, env, segments[3], targetId);
+  }
+
+  if (segments[2] === "pastoral-team" && segments.length === 3) {
+    return handlePublicPastoralTeam(request, env);
+  }
+  if (
+    segments[2] === "pastoral-team" &&
+    segments.length === 5 &&
+    segments[4] === "image"
+  ) {
+    const id = segments[3];
+    if (!id || id.length > 128) throw new HttpError(400, "Invalid pastoral team member ID");
+    return handlePublicPastoralTeamImage(request, env, id);
   }
 
   if (
@@ -68,6 +87,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     const id = segments.length === 5 ? segments[4] : undefined;
     if (id !== undefined && (!id || id.length > 128)) {
       throw new HttpError(400, "Invalid record ID");
+    }
+    if (resource === "users" && request.method !== "GET" && user.role !== "super_admin") {
+      throw new HttpError(403, "Only a super administrator can manage the pastoral team");
     }
     return handleRecords(request, env, resource, id);
   }

@@ -3,8 +3,10 @@ import {
   type JsonObject,
   MAX_PAGE_SIZE,
   jsonResponse,
+  normalizePhone,
   parsePageParameter,
   readJsonObject,
+  requiredText,
 } from "./http.js";
 
 const RECORD_RESOURCES = new Set([
@@ -40,6 +42,26 @@ function serializeRecord(row: RecordRow) {
   };
 }
 
+function validatePastoralTeamData(data: JsonObject): JsonObject {
+  const teamRole = requiredText(data.teamRole ?? "Pastoral Team", "Role", 40);
+  if (teamRole !== "Pastoral Team" && teamRole !== "Group Leader") {
+    throw new HttpError(400, "Role must be Pastoral Team or Group Leader");
+  }
+  if (data.imageId !== undefined && typeof data.imageId !== "string") {
+    throw new HttpError(400, "Portrait image ID must be text");
+  }
+  const imageId = typeof data.imageId === "string" ? data.imageId.trim() : "";
+  if (imageId.length > 128) throw new HttpError(400, "Portrait image ID is too long");
+
+  return {
+    name: requiredText(data.name ?? data.fullName, "Name", 160),
+    phone: normalizePhone(data.phone),
+    position: requiredText(data.position ?? data.role, "Position", 120),
+    teamRole,
+    ...(imageId ? { imageId } : {}),
+  };
+}
+
 export async function handleRecords(
   request: Request,
   env: Env,
@@ -72,7 +94,8 @@ export async function handleRecords(
     }
 
     if (method === "POST") {
-      const data = await readJsonObject(request);
+      const requestData = await readJsonObject(request);
+      const data = resource === "users" ? validatePastoralTeamData(requestData) : requestData;
       const id = crypto.randomUUID();
       const result = await env.PARISH_DB.prepare(
         "INSERT INTO records (resource, id, payload) VALUES (?, ?, ?)",
@@ -111,7 +134,8 @@ export async function handleRecords(
       .first<RecordRow>();
     if (!row) throw new HttpError(404, "Record not found");
 
-    const nextData = method === "PATCH" ? { ...JSON.parse(row.payload), ...data } : data;
+    const mergedData = method === "PATCH" ? { ...JSON.parse(row.payload), ...data } : data;
+    const nextData = resource === "users" ? validatePastoralTeamData(mergedData) : mergedData;
     const result = await env.PARISH_DB.prepare(
       "UPDATE records SET payload = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE resource = ? AND id = ?",
     )

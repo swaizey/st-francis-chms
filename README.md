@@ -69,7 +69,10 @@ Authentication endpoints:
 | `POST` | `/api/v1/parishioners/register` | Public parishioner registration; no bearer token or login account |
 | `POST` | `/api/v1/auth/change-password` | Change a password using the current session |
 | `GET` | `/api/v1/auth/users` | List accounts for super admins |
+| `DELETE` | `/api/v1/auth/users/:id` | Delete a non-super-admin account as a super admin |
 | `POST` | `/api/v1/auth/reset-password` | Super-admin reset for an ordinary admin; returns a temporary password once |
+| `GET` | `/api/v1/pastoral-team` | List pastoral team members, roles, positions, and portrait URLs |
+| `GET` | `/api/v1/pastoral-team/:id/image` | Stream a pastoral team portrait |
 
 Sign-in returns a 12-hour bearer session for the browser; no verification
 token or code is sent to the user. Account registration is restricted to the
@@ -80,6 +83,9 @@ Super admins can reset ordinary-admin passwords from the Users panel. The
 generated temporary password is displayed once, invalidates the account's
 existing sessions, and requires a password change at the next sign-in. Share it
 with the account holder through a secure channel.
+
+Super admins can delete non-super-admin accounts, but cannot delete their own
+account or another super-admin account.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -98,13 +104,19 @@ Supported record resources are `parishioners`, `users`, `societies`,
 `activities`, and `announcements`. Record bodies are JSON objects. Media
 uploads accept images, common video formats, and PDF/Word documents up to 20
 MiB. Send the file as the request body with its MIME type in `Content-Type`;
-`filename` and `category` are optional query parameters. Uploads are stored in
-R2 and media metadata, including a relative `/api/v1/media/:id/file` URL, is
-stored in D1. File retrieval and deletion require an administrator session;
+`filename` and `category` are optional query parameters. Pastoral team records
+are managed only by super admins and require a name, phone number, and
+position; their role must be `Pastoral Team` or `Group Leader`. Portraits are
+uploaded as `Pastoral Team` media and linked with the record's `imageId`.
+Uploads are stored in R2 and media metadata, including a relative
+`/api/v1/media/:id/file` URL, is stored in D1. File retrieval and deletion
+require an administrator session;
 the admin client fetches the file through the authenticated endpoint instead
-of exposing a public R2 URL. Parishioner profile images and sacrament
-certificates use the public `/api/v1/parishioners/upload` endpoint and their
-URLs are associated with the registration in D1.
+of exposing a public R2 URL. Pastoral portraits are only served publicly
+through their linked `/api/v1/pastoral-team/:id/image` endpoint. Parishioner
+profile images and sacrament certificates use the public
+`/api/v1/parishioners/upload` endpoint and their URLs are associated with the
+registration in D1.
 
 The public parishioner registration accepts `fullName`, `phone`, `houseAddress`,
 `stateOfOrigin`, `localGovernmentArea`, `dateOfBirth` (`YYYY-MM-DD`),

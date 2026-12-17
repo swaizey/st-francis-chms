@@ -242,13 +242,19 @@ async function handlePasswordChange(
   return sessionResponse(updated, await signSession(updated, env));
 }
 
-async function handleAdminAccounts(request: Request, env: Env, user: AuthUser): Promise<Response> {
+async function handleAdminAccounts(
+  request: Request,
+  env: Env,
+  user: AuthUser,
+  targetId?: string,
+): Promise<Response> {
   if (user.must_change_password) {
     throw new HttpError(403, "Change the temporary password before continuing");
   }
   if (user.role !== "super_admin") throw new HttpError(403, "Super administrator access is required");
 
   if (request.method === "GET") {
+    if (targetId !== undefined) throw new HttpError(405, "Method not allowed");
     const accounts = await env.PARISH_DB.prepare(
       "SELECT id, full_name, phone, email, role, created_at FROM auth_users ORDER BY created_at DESC LIMIT 200",
     ).all<Pick<AuthUser, "id" | "full_name" | "phone" | "email" | "role" | "created_at">>();
@@ -263,6 +269,29 @@ async function handleAdminAccounts(request: Request, env: Env, user: AuthUser): 
       })),
     });
   }
+
+  if (request.method === "DELETE") {
+    if (!targetId) throw new HttpError(400, "Account ID is required");
+    if (targetId === user.id) throw new HttpError(409, "You cannot delete your own account");
+
+    const target = await env.PARISH_DB.prepare("SELECT role FROM auth_users WHERE id = ?")
+      .bind(targetId)
+      .first<{ role: AuthUser["role"] }>();
+    if (!target) throw new HttpError(404, "Account not found");
+    if (target.role === "super_admin") {
+      throw new HttpError(409, "Super administrator accounts cannot be deleted here");
+    }
+
+    const result = await env.PARISH_DB.prepare(
+      "DELETE FROM auth_users WHERE id = ? AND role <> 'super_admin'",
+    )
+      .bind(targetId)
+      .run();
+    if (!result.success) throw new Error("D1 failed to delete the account");
+    if (result.meta.changes !== 1) throw new HttpError(409, "This account cannot be deleted");
+    return new Response(null, { status: 204 });
+  }
+
   throw new HttpError(405, "Method not allowed");
 }
 
@@ -311,7 +340,12 @@ function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return difference === 0;
 }
 
-export async function handleAuthRoute(request: Request, env: Env, action: string): Promise<Response> {
+export async function handleAuthRoute(
+  request: Request,
+  env: Env,
+  action: string,
+  targetId?: string,
+): Promise<Response> {
   if (action === "register") {
     throw new HttpError(410, "Account registration is disabled; contact an administrator");
   }
@@ -331,8 +365,7 @@ export async function handleAuthRoute(request: Request, env: Env, action: string
   }
   if (action === "users") {
     const user = await authenticate(request, env);
-    if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-    return handleAdminAccounts(request, env, user);
+    return handleAdminAccounts(request, env, user, targetId);
   }
   if (action === "admins") {
     throw new HttpError(410, "Administrator accounts are created from the shell");
