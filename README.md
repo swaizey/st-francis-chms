@@ -107,6 +107,7 @@ with the account holder through a secure channel.
 | `GET` | `/api/v1/pastoral-team` | List pastoral team names, roles, positions, phone numbers, and portrait URLs |
 | `GET` | `/api/v1/pastoral-team/:id/image` | Stream a pastoral team portrait |
 | `GET` | `/api/v1/gallery` | List public gallery images; supports `limit` and `offset` |
+| `GET` | `/api/v1/gallery/categories` | List gallery categories stored in D1 |
 | `GET` | `/api/v1/gallery/:id` | Read public gallery image metadata |
 | `GET` | `/api/v1/gallery/:id/file` | Stream a public gallery image |
 | `GET` | `/api/v1/mass-schedule` | List Mass schedule entries |
@@ -118,6 +119,9 @@ with the account holder through a secure channel.
 | `DELETE` | `/api/v1/mass-schedule/:id` | Delete a Mass schedule entry (administrator) |
 | `GET` | `/api/v1/auth/users` | List user accounts (super administrator) |
 | `DELETE` | `/api/v1/auth/users/:id` | Delete a non-super-admin user account (super administrator) |
+
+Image uploads through the admin media endpoint add their category to the
+gallery category list, which is used by both the public gallery and upload form.
 | `GET` | `/api/v1/records/:resource` | List records; supports `limit` and `offset` |
 | `POST` | `/api/v1/records/:resource` | Create a record from a JSON object |
 | `GET` | `/api/v1/records/:resource/:id` | Read a record |
@@ -128,6 +132,9 @@ with the account holder through a secure channel.
 | `POST` | `/api/v1/media?filename=...&category=...` | Upload raw file bytes |
 | `GET` | `/api/v1/media/:id/file` | Stream a stored file |
 | `DELETE` | `/api/v1/media/:id` | Delete a media file and its metadata |
+
+Mass schedule icons accept `sun`, `calendar`, `cross`, `star`, `marriage`,
+`baptism`, `chalice`, `confession`, and `dove`.
 
 Supported record resources are `parishioners`, `users` (pastoral team),
 `societies`, `activities`, `announcements`, and `audiences`. Record bodies are

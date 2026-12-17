@@ -90,6 +90,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     return handlePublicPastoralTeamImage(request, env, id);
   }
 
+  if (segments[2] === "gallery" && segments.length === 4 && segments[3] === "categories") {
+    return handlePublicGallery(request, env, undefined, false, true);
+  }
   if (segments[2] === "gallery" && segments.length === 3) {
     return handlePublicGallery(request, env);
   }
