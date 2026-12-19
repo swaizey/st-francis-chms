@@ -14,6 +14,7 @@ import { handlePublicEvents } from "./publicEvents.js";
 import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publicPastoralTeam.js";
 import { handlePublicSocieties } from "./publicSocieties.js";
 import { handleRecords, parseResource } from "./records.js";
+import { enforceRateLimit } from "./rateLimit.js";
 
 function allowedOrigins(env: Env): Set<string> {
   return new Set(env.ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean));
@@ -61,6 +62,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     const targetId = segments.length === 5 ? segments[4] : undefined;
     if (targetId !== undefined && (!targetId || targetId.length > 128)) {
       throw new HttpError(400, "Invalid account ID");
+    }
+    if (segments[3] === "login" && request.method === "POST") {
+      await enforceRateLimit(request, env, "auth-login", 10, 15 * 60);
     }
     return handleAuthRoute(request, env, segments[3], targetId);
   }
@@ -124,6 +128,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (segments[2] === "contact-messages" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "contact-message", 5, 10 * 60);
     return handlePublicContactMessage(request, env);
   }
 
@@ -133,6 +138,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     segments[4] === "search" &&
     segments.length === 5
   ) {
+    await enforceRateLimit(request, env, "family-search", 30, 60);
     return handlePublicFamilySearch(request, env);
   }
   if (
@@ -140,9 +146,13 @@ async function route(request: Request, env: Env): Promise<Response> {
     segments[3] === "register" &&
     segments.length === 4
   ) {
+    if (request.method === "POST") {
+      await enforceRateLimit(request, env, "parishioner-registration", 5, 60 * 60);
+    }
     return handlePublicParishionerRegistration(request, env);
   }
   if (segments[2] === "parishioners" && segments[3] === "upload" && segments.length === 4) {
+    await enforceRateLimit(request, env, "parishioner-upload", 20, 60 * 60);
     return handlePublicParishionerUpload(request, env);
   }
 
@@ -234,6 +244,15 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) {
         response = errorResponse(error.status, error.message);
+        if (error.retryAfter !== undefined) {
+          const headers = new Headers(response.headers);
+          headers.set("Retry-After", String(error.retryAfter));
+          response = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        }
       } else {
         console.error(
           JSON.stringify({
