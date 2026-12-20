@@ -1,4 +1,14 @@
 import { authenticate, handleAuthRoute, requireAdmin } from "./auth.js";
+import {
+  handleAdminAnnouncementSubmissions,
+  handleAnnouncementPosterCredentials,
+  handlePublicAnnouncementSubmission,
+} from "./announcementSubmissions.js";
+import {
+  handleAdminAppointmentRequests,
+  handleAdminNotifications,
+  handlePublicAppointmentRequest,
+} from "./appointmentRequests.js";
 import { handleAdminContactMessages, handlePublicContactMessage } from "./contactMessages.js";
 import { HttpError, errorResponse, jsonResponse } from "./http.js";
 import { handleMediaCollection, handleMediaItem, handlePublicGallery, handlePublicParishionerUpload } from "./media.js";
@@ -15,6 +25,7 @@ import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publi
 import { handlePublicSocieties } from "./publicSocieties.js";
 import { handleRecords, parseResource } from "./records.js";
 import { enforceRateLimit } from "./rateLimit.js";
+import { handleAdminPushSubscriptions } from "./webPush.js";
 
 function allowedOrigins(env: Env): Set<string> {
   return new Set(env.ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean));
@@ -75,6 +86,16 @@ async function route(request: Request, env: Env): Promise<Response> {
       throw new HttpError(400, "Invalid announcement ID");
     }
     return handlePublicAnnouncements(request, env, id);
+  }
+
+  if (segments[2] === "announcement-submissions" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "announcement-submission", 5, 15 * 60);
+    return handlePublicAnnouncementSubmission(request, env);
+  }
+
+  if (segments[2] === "appointment-requests" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "appointment-request", 5, 15 * 60);
+    return handlePublicAppointmentRequest(request, env);
   }
 
   if (segments[2] === "events" && (segments.length === 3 || segments.length === 4)) {
@@ -158,6 +179,34 @@ async function route(request: Request, env: Env): Promise<Response> {
 
   const user = await authenticate(request, env);
   requireAdmin(user);
+
+  if (segments[2] === "admin-notifications" && segments.length === 3) {
+    return handleAdminNotifications(request, env, user);
+  }
+
+  if (segments[2] === "push-subscriptions" && segments.length === 3) {
+    return handleAdminPushSubscriptions(request, env, user);
+  }
+
+  if (segments[2] === "announcement-submissions" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid announcement submission ID");
+    }
+    return handleAdminAnnouncementSubmissions(request, env, user, id);
+  }
+
+  if (segments[2] === "appointment-requests" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid appointment request ID");
+    }
+    return handleAdminAppointmentRequests(request, env, user, id);
+  }
+
+  if (segments[2] === "announcement-poster-credentials" && segments.length === 3) {
+    return handleAnnouncementPosterCredentials(request, env, user);
+  }
 
   if (
     segments[2] === "parishioners" &&

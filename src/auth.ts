@@ -7,8 +7,7 @@ import {
   requiredPassword,
   requiredText,
 } from "./http.js";
-
-const PASSWORD_ITERATIONS = 100_000;
+import { hashPassword, verifyPassword } from "./passwords.js";
 
 const SESSION_LIFETIME_SECONDS = 12 * 60 * 60;
 
@@ -37,45 +36,6 @@ function base64UrlDecode(value: string): Uint8Array {
   const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
   const binary = atob(normalized + "=".repeat((4 - (normalized.length % 4)) % 4));
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-}
-
-function base64Encode(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-function base64Decode(value: string): Uint8Array {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
-}
-
-async function derivePasswordHash(password: string, salt: Uint8Array): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveBits"],
-  );
-  const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: new Uint8Array(salt), iterations: PASSWORD_ITERATIONS },
-    key,
-    256,
-  );
-  return new Uint8Array(bits);
-}
-
-async function hashPassword(password: string) {
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const hash = await derivePasswordHash(password, salt);
-  return { passwordHash: base64Encode(hash), passwordSalt: base64Encode(salt) };
-}
-
-async function verifyPassword(password: string, user: AuthUser): Promise<boolean> {
-  if (!user.password_hash || !user.password_salt) return false;
-  const expected = base64Decode(user.password_hash);
-  const actual = await derivePasswordHash(password, base64Decode(user.password_salt));
-  return equalBytes(expected, actual);
 }
 
 function authSecret(env: Env): string {
@@ -204,7 +164,7 @@ async function handleCredentialLogin(request: Request, env: Env): Promise<Respon
     .bind(email, phone)
     .first<AuthUser>();
   const password = typeof body.password === "string" ? body.password : "";
-  if (!user || !(await verifyPassword(password, user))) {
+  if (!user || !(await verifyPassword(password, user.password_hash, user.password_salt))) {
     throw new HttpError(401, "Email, phone, or password is incorrect");
   }
   return sessionResponse(user, await signSession(user, env));
@@ -218,7 +178,7 @@ async function handlePasswordChange(
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
   const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
-  if (!(await verifyPassword(currentPassword, user))) {
+  if (!(await verifyPassword(currentPassword, user.password_hash, user.password_salt))) {
     throw new HttpError(401, "Current password is incorrect");
   }
   const newPassword = requiredPassword(body.newPassword);
@@ -329,15 +289,6 @@ async function handleAdminPasswordReset(
   if (result.meta.changes !== 1) throw new HttpError(409, "This account cannot be reset");
 
   return jsonResponse({ temporaryPassword });
-}
-
-function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
-  if (left.byteLength !== right.byteLength) return false;
-  let difference = 0;
-  for (let index = 0; index < left.byteLength; index += 1) {
-    difference |= left[index] ^ right[index];
-  }
-  return difference === 0;
 }
 
 export async function handleAuthRoute(
