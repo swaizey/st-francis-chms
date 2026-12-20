@@ -7,6 +7,7 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfter?: number,
   ) {
     super(message);
   }
@@ -99,7 +100,10 @@ export function normalizePhone(value: unknown): string {
 
 export function requiredText(value: unknown, label: string, maximumLength: number): string {
   if (typeof value !== "string") throw new HttpError(400, `${label} is required`);
-  const text = value.trim();
+  const text = value
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .replace(/[<>]/g, "")
+    .trim();
   if (!text || text.length > maximumLength) throw new HttpError(400, `${label} is invalid`);
   return text;
 }

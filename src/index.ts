@@ -1,4 +1,14 @@
 import { authenticate, handleAuthRoute, requireAdmin } from "./auth.js";
+import {
+  handleAdminAnnouncementSubmissions,
+  handleAnnouncementPosterCredentials,
+  handlePublicAnnouncementSubmission,
+} from "./announcementSubmissions.js";
+import {
+  handleAdminAppointmentRequests,
+  handleAdminNotifications,
+  handlePublicAppointmentRequest,
+} from "./appointmentRequests.js";
 import { handleAdminContactMessages, handlePublicContactMessage } from "./contactMessages.js";
 import { HttpError, errorResponse, jsonResponse } from "./http.js";
 import { handleMediaCollection, handleMediaItem, handlePublicGallery, handlePublicParishionerUpload } from "./media.js";
@@ -14,6 +24,8 @@ import { handlePublicEvents } from "./publicEvents.js";
 import { handlePublicPastoralTeam, handlePublicPastoralTeamImage } from "./publicPastoralTeam.js";
 import { handlePublicSocieties } from "./publicSocieties.js";
 import { handleRecords, parseResource } from "./records.js";
+import { enforceRateLimit } from "./rateLimit.js";
+import { handleAdminPushSubscriptions } from "./webPush.js";
 
 function allowedOrigins(env: Env): Set<string> {
   return new Set(env.ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean));
@@ -62,6 +74,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (targetId !== undefined && (!targetId || targetId.length > 128)) {
       throw new HttpError(400, "Invalid account ID");
     }
+    if (segments[3] === "login" && request.method === "POST") {
+      await enforceRateLimit(request, env, "auth-login", 10, 15 * 60);
+    }
     return handleAuthRoute(request, env, segments[3], targetId);
   }
 
@@ -71,6 +86,16 @@ async function route(request: Request, env: Env): Promise<Response> {
       throw new HttpError(400, "Invalid announcement ID");
     }
     return handlePublicAnnouncements(request, env, id);
+  }
+
+  if (segments[2] === "announcement-submissions" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "announcement-submission", 5, 15 * 60);
+    return handlePublicAnnouncementSubmission(request, env);
+  }
+
+  if (segments[2] === "appointment-requests" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "appointment-request", 5, 15 * 60);
+    return handlePublicAppointmentRequest(request, env);
   }
 
   if (segments[2] === "events" && (segments.length === 3 || segments.length === 4)) {
@@ -124,6 +149,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
 
   if (segments[2] === "contact-messages" && segments.length === 3 && request.method === "POST") {
+    await enforceRateLimit(request, env, "contact-message", 5, 10 * 60);
     return handlePublicContactMessage(request, env);
   }
 
@@ -133,6 +159,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     segments[4] === "search" &&
     segments.length === 5
   ) {
+    await enforceRateLimit(request, env, "family-search", 30, 60);
     return handlePublicFamilySearch(request, env);
   }
   if (
@@ -140,14 +167,46 @@ async function route(request: Request, env: Env): Promise<Response> {
     segments[3] === "register" &&
     segments.length === 4
   ) {
+    if (request.method === "POST") {
+      await enforceRateLimit(request, env, "parishioner-registration", 5, 60 * 60);
+    }
     return handlePublicParishionerRegistration(request, env);
   }
   if (segments[2] === "parishioners" && segments[3] === "upload" && segments.length === 4) {
+    await enforceRateLimit(request, env, "parishioner-upload", 20, 60 * 60);
     return handlePublicParishionerUpload(request, env);
   }
 
   const user = await authenticate(request, env);
   requireAdmin(user);
+
+  if (segments[2] === "admin-notifications" && segments.length === 3) {
+    return handleAdminNotifications(request, env, user);
+  }
+
+  if (segments[2] === "push-subscriptions" && segments.length === 3) {
+    return handleAdminPushSubscriptions(request, env, user);
+  }
+
+  if (segments[2] === "announcement-submissions" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid announcement submission ID");
+    }
+    return handleAdminAnnouncementSubmissions(request, env, user, id);
+  }
+
+  if (segments[2] === "appointment-requests" && (segments.length === 3 || segments.length === 4)) {
+    const id = segments.length === 4 ? segments[3] : undefined;
+    if (id !== undefined && (!id || id.length > 128)) {
+      throw new HttpError(400, "Invalid appointment request ID");
+    }
+    return handleAdminAppointmentRequests(request, env, user, id);
+  }
+
+  if (segments[2] === "announcement-poster-credentials" && segments.length === 3) {
+    return handleAnnouncementPosterCredentials(request, env, user);
+  }
 
   if (
     segments[2] === "parishioners" &&
@@ -234,6 +293,15 @@ export default {
     } catch (error) {
       if (error instanceof HttpError) {
         response = errorResponse(error.status, error.message);
+        if (error.retryAfter !== undefined) {
+          const headers = new Headers(response.headers);
+          headers.set("Retry-After", String(error.retryAfter));
+          response = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        }
       } else {
         console.error(
           JSON.stringify({

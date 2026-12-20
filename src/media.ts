@@ -5,6 +5,7 @@ import {
   parsePageParameter,
   readBodyWithinLimit,
 } from "./http.js";
+import { scanUpload } from "./uploadScanner.js";
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const RESERVED_GALLERY_CATEGORIES = new Set([
@@ -150,6 +151,7 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
   const objectKey = id;
   const body = await readBodyWithinLimit(request, MAX_MEDIA_BYTES);
   const size = body.byteLength;
+  scanUpload(contentType, body);
 
   const dispositionType = contentType.startsWith("application/") ? "attachment" : "inline";
   try {
@@ -158,7 +160,7 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
         contentType,
         contentDisposition: `${dispositionType}; filename="${filename}"`,
       },
-      customMetadata: { originalFilename: filename },
+      customMetadata: { originalFilename: filename, uploadScan: "passed" },
     });
 
     const statements = [];
@@ -210,12 +212,13 @@ export async function handlePublicParishionerUpload(request: Request, env: Env):
   }
   const body = await readBodyWithinLimit(request, maxBytes);
   if (!body.byteLength) throw new HttpError(400, "File is empty");
+  scanUpload(contentType, body);
   const filename = sanitizeFilename(url.searchParams.get("filename"));
   const id = crypto.randomUUID();
   try {
     await env.MEDIA_BUCKET.put(id, body, {
       httpMetadata: { contentType, contentDisposition: `attachment; filename="${filename}"` },
-      customMetadata: { originalFilename: filename },
+      customMetadata: { originalFilename: filename, uploadScan: "passed" },
     });
     const result = await env.PARISH_DB.prepare(
       "INSERT INTO media (id, object_key, filename, content_type, size, category, url) VALUES (?, ?, ?, ?, ?, ?, ?)",

@@ -18,6 +18,23 @@ Replace `AUTH_SECRET` in `.dev.vars` with a random value. For example:
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
+Generate a VAPID key pair for Web Push and add both values to `.dev.vars`:
+
+```powershell
+npm run push:generate-vapid
+```
+
+Keep `VAPID_PRIVATE_KEY` secret. For production, run these commands and enter
+the corresponding generated values when prompted:
+
+```powershell
+npx wrangler secret put VAPID_PUBLIC_KEY
+npx wrangler secret put VAPID_PRIVATE_KEY
+```
+
+Admins can then enable notifications from the Announcements and Events page;
+each browser/device must be enabled separately.
+
 The production client calls `https://api.stfrancis.ng`. For local development,
 set `VITE_API_BASE_URL` empty in `.env.local` so Vite proxies `/api` to the
 local Worker.
@@ -115,6 +132,9 @@ with the account holder through a secure channel.
 | `GET` | `/api/v1/gallery/:id/file` | Stream a public gallery image |
 | `GET` | `/api/v1/mass-schedule` | List Mass schedule entries |
 | `POST` | `/api/v1/contact-messages` | Public contact form submission |
+| `GET` | `/api/v1/push-subscriptions` | Read Web Push setup for the signed-in administrator |
+| `POST` | `/api/v1/push-subscriptions` | Subscribe this browser to admin Web Push alerts |
+| `DELETE` | `/api/v1/push-subscriptions` | Unsubscribe this browser from admin Web Push alerts |
 | `GET` | `/api/v1/contact-messages` | List messages for administrators |
 | `PATCH` | `/api/v1/contact-messages/:id` | Mark an administrator inbox message read or unread |
 | `POST` | `/api/v1/mass-schedule` | Create a Mass schedule entry (administrator) |
@@ -199,7 +219,8 @@ npm run admin:create-super-admin -- --remote
 
 The deploy workflow does not apply database migrations automatically. For
 future schema changes, review the remote D1 target before running
-`npm run db:migrate:remote`.
+`npm run db:migrate:remote`. Apply pending migrations before deploying the
+Worker; Web Push adds the `0015_web_push_subscriptions.sql` migration.
 
 Run `npm run typecheck` to regenerate binding types and check TypeScript, or
 `npm run deploy:dry-run` to validate the Worker bundle without deploying it.
