@@ -7,6 +7,7 @@ import {
   readJsonObject,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 import { notifyAdminsOfIncomingRequest } from "./webPush.js";
 
 const appointmentServices: Record<string, string> = {
@@ -27,6 +28,20 @@ type AppointmentRequestRow = {
   notes: string;
   status: string;
   created_at: string;
+};
+
+type PendingAnnouncementRow = {
+  id: string;
+  payload: string;
+  created_at: string;
+};
+
+type PendingNotificationRow = {
+  id: string;
+  type: "announcement" | "appointment";
+  title: string;
+  detail: string;
+  createdAt: string;
 };
 
 function validDate(value: unknown): string {
@@ -67,6 +82,7 @@ function serializeRequest(row: AppointmentRequestRow) {
 export async function handlePublicAppointmentRequest(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
+  await verifyTurnstile(request, env, body["cf-turnstile-response"], "appointment");
   if (typeof body.service !== "string" || !Object.values(appointmentServices).includes(body.service)) {
     throw new HttpError(400, "Choose a valid sacrament or Mass service");
   }
@@ -143,17 +159,94 @@ export async function handleAdminNotifications(
   user: Awaited<ReturnType<typeof authenticate>>,
 ): Promise<Response> {
   requireAdmin(user);
-  if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-  const [announcements, appointments] = await Promise.all([
-    env.PARISH_DB.prepare(
-      "SELECT COUNT(*) AS count FROM records WHERE resource = 'announcements' AND json_extract(payload, '$.status') = 'Pending'",
-    ).first<{ count: number }>(),
-    env.PARISH_DB.prepare(
-      "SELECT COUNT(*) AS count FROM appointment_requests WHERE status = 'Pending'",
-    ).first<{ count: number }>(),
-  ]);
-  return jsonResponse({
-    pendingAnnouncementCount: announcements?.count ?? 0,
-    pendingAppointmentCount: appointments?.count ?? 0,
-  });
+  if (request.method === "GET") {
+    const [announcements, appointments] = await Promise.all([
+      env.PARISH_DB.prepare(
+        `SELECT records.id, records.payload, records.created_at
+         FROM records
+         WHERE records.resource = 'announcements'
+           AND json_extract(records.payload, '$.status') = 'Pending'
+           AND NOT EXISTS (
+             SELECT 1 FROM admin_notification_reads
+             WHERE admin_id = ? AND notification_type = 'announcement'
+               AND notification_id = records.id
+           )
+         ORDER BY records.created_at DESC LIMIT 100`,
+      )
+        .bind(user.id)
+        .all<PendingAnnouncementRow>(),
+      env.PARISH_DB.prepare(
+        `SELECT appointment_requests.id, appointment_requests.service,
+                appointment_requests.full_name, appointment_requests.requested_date,
+                appointment_requests.created_at
+         FROM appointment_requests
+         WHERE appointment_requests.status = 'Pending'
+           AND NOT EXISTS (
+             SELECT 1 FROM admin_notification_reads
+             WHERE admin_id = ? AND notification_type = 'appointment'
+               AND notification_id = appointment_requests.id
+           )
+         ORDER BY appointment_requests.created_at DESC LIMIT 100`,
+      )
+        .bind(user.id)
+        .all<Pick<AppointmentRequestRow, "id" | "service" | "full_name" | "requested_date" | "created_at">>(),
+    ]);
+
+    const announcementNotifications: PendingNotificationRow[] = announcements.results.map((row) => {
+      const payload: unknown = JSON.parse(row.payload);
+      const data = typeof payload === "object" && payload !== null
+        ? payload as { title?: unknown; sender?: { fullName?: unknown } }
+        : {};
+      return {
+        id: row.id,
+        type: "announcement",
+        title: typeof data.title === "string" ? data.title : "Announcement submission",
+        detail: typeof data.sender?.fullName === "string"
+          ? `Submitted by ${data.sender.fullName}`
+          : "New announcement awaiting approval",
+        createdAt: row.created_at,
+      };
+    });
+    const appointmentNotifications: PendingNotificationRow[] = appointments.results.map((row) => ({
+      id: row.id,
+      type: "appointment",
+      title: row.service,
+      detail: `${row.full_name} - requested ${row.requested_date}`,
+      createdAt: row.created_at,
+    }));
+
+    return jsonResponse({
+      notifications: [...announcementNotifications, ...appointmentNotifications]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    });
+  }
+
+  if (request.method === "PATCH") {
+    const body = await readJsonObject(request);
+    if (body.status !== "read") throw new HttpError(400, "Status must be read");
+    if (body.type !== "announcement" && body.type !== "appointment") {
+      throw new HttpError(400, "Notification type is invalid");
+    }
+    const id = requiredText(body.id, "Notification ID", 128);
+    const notification = body.type === "announcement"
+      ? await env.PARISH_DB.prepare(
+        "SELECT id FROM records WHERE resource = 'announcements' AND id = ? AND json_extract(payload, '$.status') = 'Pending'",
+      ).bind(id).first<{ id: string }>()
+      : await env.PARISH_DB.prepare(
+        "SELECT id FROM appointment_requests WHERE id = ? AND status = 'Pending'",
+      ).bind(id).first<{ id: string }>();
+    if (!notification) throw new HttpError(404, "Pending notification not found");
+
+    const result = await env.PARISH_DB.prepare(
+      `INSERT OR IGNORE INTO admin_notification_reads
+         (admin_id, notification_type, notification_id)
+       VALUES (?, ?, ?)`,
+    )
+      .bind(user.id, body.type, id)
+      .run();
+    if (!result.success) throw new Error("D1 failed to mark the notification as read");
+    return jsonResponse({ id, type: body.type, status: "read" });
+  }
+
+  throw new HttpError(405, "Method not allowed");
 }

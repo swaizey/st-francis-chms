@@ -5,6 +5,7 @@ import {
   parsePageParameter,
   readBodyWithinLimit,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 import { scanUpload } from "./uploadScanner.js";
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
@@ -195,6 +196,7 @@ export async function handleMediaCollection(request: Request, env: Env): Promise
 
 export async function handlePublicParishionerUpload(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
+  await verifyTurnstile(request, env, request.headers.get("cf-turnstile-response"), "parishioner_upload");
   const url = new URL(request.url);
   const category = url.searchParams.get("category");
   const contentType = request.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();

@@ -1,7 +1,6 @@
 import { HttpError } from "./http.js";
 
 const EXECUTABLE_SIGNATURES: Array<{ name: string; bytes: number[] }> = [
-  { name: "DOS/Windows executable", bytes: [0x4d, 0x5a] },
   { name: "ELF executable", bytes: [0x7f, 0x45, 0x4c, 0x46] },
   { name: "Mach-O executable", bytes: [0xfe, 0xed, 0xfa, 0xce] },
   { name: "Mach-O executable", bytes: [0xcf, 0xfa, 0xed, 0xfe] },
@@ -26,11 +25,66 @@ function containsBytes(bytes: Uint8Array, signature: number[], start = 0): boole
   return false;
 }
 
+function readUint16LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readUint32LE(bytes: Uint8Array, offset: number): number {
+  return (
+    bytes[offset]
+    | (bytes[offset + 1] << 8)
+    | (bytes[offset + 2] << 16)
+    | (bytes[offset + 3] << 24)
+  ) >>> 0;
+}
+
+function containsDosWindowsExecutable(bytes: Uint8Array): boolean {
+  for (let offset = 0; offset + 28 <= bytes.length; offset++) {
+    if (!startsWith(bytes, [0x4d, 0x5a], offset)) continue;
+
+    const availableBytes = bytes.length - offset;
+    const lastPageBytes = readUint16LE(bytes, offset + 2);
+    const pageCount = readUint16LE(bytes, offset + 4);
+    const relocationCount = readUint16LE(bytes, offset + 6);
+    const headerParagraphs = readUint16LE(bytes, offset + 8);
+    const relocationOffset = readUint16LE(bytes, offset + 24);
+    const headerBytes = headerParagraphs * 16;
+    const executableBytes = lastPageBytes === 0
+      ? pageCount * 512
+      : (pageCount - 1) * 512 + lastPageBytes;
+
+    if (
+      lastPageBytes > 511
+      || pageCount === 0
+      || headerParagraphs < 2
+      || headerBytes > executableBytes
+      || executableBytes > availableBytes
+      || relocationOffset < 28
+      || relocationOffset + relocationCount * 4 > headerBytes
+    ) continue;
+
+    if (availableBytes >= 64) {
+      const peOffset = readUint32LE(bytes, offset + 60);
+      if (
+        peOffset >= headerBytes
+        && peOffset + 4 <= executableBytes
+        && startsWith(bytes, [0x50, 0x45, 0x00, 0x00], offset + peOffset)
+      ) return true;
+    }
+
+    return true;
+  }
+  return false;
+}
+
 function rejected(message: string): never {
   throw new HttpError(400, `Upload rejected: ${message}`);
 }
 
 function scanForHiddenExecutables(bytes: Uint8Array): void {
+  if (containsDosWindowsExecutable(bytes)) {
+    rejected("embedded DOS/Windows executable data detected");
+  }
   for (const signature of EXECUTABLE_SIGNATURES) {
     if (containsBytes(bytes, signature.bytes, 0)) {
       rejected(`embedded ${signature.name} data detected`);

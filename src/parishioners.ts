@@ -7,6 +7,7 @@ import {
   readJsonObject,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 
 const SACRAMENTS = new Set([
   "Baptism",
@@ -280,6 +281,7 @@ export async function handlePublicParishionerRegistration(
     return new Response(null, { status: 204 });
   }
 
+  await verifyTurnstile(request, env, body["cf-turnstile-response"], "signup");
   const fullName = requiredText(body.fullName, "Full name", 120);
   const phone = normalizePhone(body.phone);
   const houseAddress = requiredText(body.houseAddress, "Address", 300);

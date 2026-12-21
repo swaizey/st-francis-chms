@@ -39,7 +39,7 @@ function withSecurityHeaders(response: Response, origin: string | null, allowed:
   if (origin && allowed) {
     headers.set("Access-Control-Allow-Origin", origin);
     headers.set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+    headers.set("Access-Control-Allow-Headers", "Authorization, Content-Type, cf-turnstile-response");
     headers.set("Access-Control-Max-Age", "86400");
   }
   return new Response(response.body, {

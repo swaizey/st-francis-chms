@@ -7,6 +7,7 @@ import {
   requiredPassword,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { notifyAdminsOfIncomingRequest } from "./webPush.js";
 
@@ -47,6 +48,7 @@ function validDate(value: unknown): string {
 async function submitAnnouncement(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
+  await verifyTurnstile(request, env, body["cf-turnstile-response"], "announcement");
   const username = normalizeUsername(body.username);
   const password = requiredPassword(body.password);
   const title = requiredText(body.title, "Title", 160);

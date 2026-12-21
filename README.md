@@ -200,6 +200,16 @@ to the existing `st-francis` Worker. The client Wrangler configuration
 preserves SPA routing for client-side routes. The configured frontend origin
 is `https://stfrancis.ng`.
 
+Public contact messages, appointment requests, parishioner registration,
+registration file uploads, announcement submissions, and administrator sign-in
+require a valid Cloudflare Turnstile response. The public sitekey is configured
+in the client Turnstile hook. Production uses the Worker secret
+`TURNSTILE_SECRET` and allows only the `stfrancis.ng` hostname; local
+development uses the ignored `.dev.vars` file with `TURNSTILE_SECRET` and
+`TURNSTILE_HOSTNAMES=localhost,127.0.0.1`. Do not add local hostnames to the
+production hostname allowlist. Turnstile tokens are single-use, so each
+registration file upload requires a fresh challenge.
+
 The client deploy workflow builds with `VITE_API_BASE_URL=https://api.stfrancis.ng`.
 
 Pushing Worker source or configuration changes to `main` in the server
