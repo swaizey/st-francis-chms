@@ -7,6 +7,7 @@ import {
   readJsonObject,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 import { notifyAdminsOfIncomingRequest } from "./webPush.js";
 
 const appointmentServices: Record<string, string> = {
@@ -81,6 +82,7 @@ function serializeRequest(row: AppointmentRequestRow) {
 export async function handlePublicAppointmentRequest(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
+  await verifyTurnstile(request, env, body["cf-turnstile-response"], "appointment");
   if (typeof body.service !== "string" || !Object.values(appointmentServices).includes(body.service)) {
     throw new HttpError(400, "Choose a valid sacrament or Mass service");
   }

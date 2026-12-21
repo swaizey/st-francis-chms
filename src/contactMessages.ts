@@ -8,6 +8,7 @@ import {
   readJsonObject,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 
 type ContactMessageRow = {
   id: string;
@@ -36,6 +37,7 @@ function serializeMessage(row: ContactMessageRow) {
 export async function handlePublicContactMessage(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const data = await readJsonObject(request);
+  await verifyTurnstile(request, env, data["cf-turnstile-response"], "contact");
   const name = requiredText(data.name, "Name", 120);
   const email = normalizeEmail(data.email);
   const phone = normalizePhone(data.phone);

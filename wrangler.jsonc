@@ -23,7 +23,8 @@
     }
   },
   "vars": {
-    "ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173,https://stfrancis.ng"
+    "ALLOWED_ORIGINS": "http://localhost:5173,http://127.0.0.1:5173,https://stfrancis.ng",
+    "TURNSTILE_HOSTNAMES": "stfrancis.ng"
   },
   "secrets": {
     "required": ["AUTH_SECRET"]

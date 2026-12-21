@@ -7,6 +7,7 @@ import {
   requiredPassword,
   requiredText,
 } from "./http.js";
+import { verifyTurnstile } from "./turnstile.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 
 const SESSION_LIFETIME_SECONDS = 12 * 60 * 60;
@@ -156,6 +157,7 @@ export function requireAdmin(user: AuthUser): void {
 async function handleCredentialLogin(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
   const body = await readJsonObject(request);
+  await verifyTurnstile(request, env, body["cf-turnstile-response"], "login");
   const email = normalizeEmail(body.email);
   const phone = normalizePhone(body.phone);
   const user = await env.PARISH_DB.prepare(
